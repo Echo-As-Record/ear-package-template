@@ -2,7 +2,7 @@
 
 [回到首页](../README.md) · [页面](../app/page.json) · [业务与存储](../app/daylist.py) · [宿主入口](../app/main.py) · [清单](../app/package.toml)
 
-一人一天一张清单。选日期 → 添加两件事 → 调整顺序 → 保存 → 另一台设备读回。清单只属于应用，没有写入 Ear 的公共记录，不读取录音，不联网，不需要模型。它不是个人日报，也不预装到 Core。
+一人一天一张清单。选日期 → 添加两件事 → 调整顺序 → 保存 → 另一台设备读回。清单只属于应用，没有写入 Ear 的公共记录，不读取录音，不联网，不需要模型。若需要读取本人的公共记录或声明个人设置，请看[每日记录统计](stats.md)。
 
 ## 从哪里开始改
 
@@ -20,7 +20,7 @@
 
 ## 应用与宿主如何分工
 
-[Server 的应用指南](https://github.com/Echo-As-Record/Echo-As-Record/blob/71ba6bdae22e993b69073b0069cafb0e426c2701/docs/development/apps.md)和 [HTTP 契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/71ba6bdae22e993b69073b0069cafb0e426c2701/API-Standard.md#功能模块与应用)是接口依据。本例使用已实现的 `dated_list`，不依赖 WebView、客户端插件或动态脚本。
+[Server 的应用指南](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/docs/development/apps.md)和 [HTTP 契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/API-Standard.md#功能模块与应用)是接口依据。本例使用已实现的 `dated_list`，不依赖 WebView、客户端插件或动态脚本。
 
 随手清单 0.2.0 只提供 `ear.app` 2.0，不依赖其他服务。宿主完成初始化后，Core 调用 `describe({})` 取得页面、导出表和空的权限及外发范围。客户端根据 `requires` 判断能否渲染页面，按 `calls` 组装 `POST /api/dev0-2/app-calls`。
 

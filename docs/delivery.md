@@ -6,7 +6,7 @@
 
 ## 审阅并安装一个包
 
-在仓库根任选一个装配命令，输出目录必须不存在。应用用 `python3 -ISB tools/pack.py --app dist`，处理器用 `python3 -ISB tools/pack.py dist`。不要直接安装仓库根目录。
+在仓库根任选[一个装配命令](../README.md)，输出目录必须不存在。可先用 [Core 工具检查成品](testing.md#用-core-检查成品)。不要直接安装仓库根目录。
 
 ```sh
 tenon --root "${TEST_ROOT:?}" inspect "$PWD/dist"
@@ -22,40 +22,35 @@ host install "$PWD/dist" --approve --expected-fingerprint "${FINGERPRINT:?}"
 
 ## 按角色授予服务许可
 
-在同一终端只执行所装角色的一组命令。改名时替换模块 ID，保留标准服务名。
-
-**[随手清单](app.md)**：Core 直接调用 `ear.app` 2.0。只需这两个许可。
+每条调用链都要给提供方和消费方分别授权。下例只安装了[每日记录统计](stats.md)：
 
 ```sh
-module=example.daylist.main
+module=example.record_count.main
 host grant "$module" provide ear.app
 host grant ear.core.main consume ear.app
-```
-
-**[文本计数](processor.md)**：Core 派单，处理器还需反向读取原件并提交结果。
-
-```sh
-module=example.text_count.main
-host grant "$module" provide ear.processor
-host grant ear.core.main consume ear.processor
-host grant ear.core.main provide ear.task_context
-host grant "$module" consume ear.task_context
-```
-
-启用 Core 和所选模块，启动宿主：
-
-```sh
+host grant ear.core.main provide ear.context
+host grant "$module" consume ear.context
 host enable ear.core.main
-host enable "${module:?}"
+host enable "$module"
 host run
 ```
+
+其他装配方式按下表替换，不为应用补授未使用的服务。改名时只替换模块 ID，保留服务名。
+
+| 模块 | 模块提供、Core 消费 | Core 提供、模块消费 |
+|---|---|---|
+| `example.daylist.main` | `ear.app` | 无，不执行上例后两条 `grant` |
+| `example.record_count.main` | `ear.app` | `ear.context` |
+| `example.text_count.main` | `ear.processor` | `ear.task_context` |
+
+[组合包](package.md#一个包放三个模块)只安装一次。将模块名换成 `example.samples.daylist`、`example.samples.record_count`、`example.samples.text_count`，各自按上表授权并启用；相同的 Core 许可只授一次，全部准备好后再 `host run`。
 
 ## 由用户确认
 
 客户端先核对 `/info` 的实例身份、`normal` 模式与 `dev0-2` 版本。以下路径省略 `/api/dev0-2`，令牌只交给 Core。
 
 1. `GET /modules` 读取已通过准入的在线模块。按 `id` 和 `role` 核对目标，将最新 `policy_revision` 填入 `PUT /users/me/module-grants/{module_id}` 的 `base_policy_revision`。用户同意后再提交。
-2. 清单应用另传 `enabled=true`、`granted_permissions=[]`，不需要其他权限。处理器则只另传 `confirm_inputs=true`，确认全部当前输入条件，仅自动处理此后首次收到的匹配原件，不补扫历史。
+2. 应用另传 `enabled=true` 和完整 `granted_permissions`。清单不需要额外能力，传 `[]`；统计仅在用户明确同意读取本人全部记录后才传 `["records.read"]`。处理器只另传 `confirm_inputs=true`，确认全部当前输入条件，仅自动处理此后首次收到的匹配原件，不补扫历史。
 3. `GET /users/me/module-grants` 查看本人仍保留的授权，含离线项。撤销用**授权列表**的修订调用 `DELETE /users/me/module-grants/{module_id}?base_policy_revision=…`，成功返回 `204`。两种修订不可互换，冲突时先重读。
 
 宿主停用、升级或卸载不等于用户撤权。服务恢复不能自动扩大授权或重放旧任务。变更前核对备份和恢复路径；结果未知时先查实际状态，不盲目重发。

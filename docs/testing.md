@@ -4,19 +4,30 @@
 
 ## 离线验证
 
-在 Linux 上使用 Python 3.11+ 和 GNU `env`。确保 `env -S python3 -ISB` 能找到解释器。仓库根执行：
+在 Linux 上准备 Python 3.11+ 和 GNU `env`，确保入口的 `env -S python3 -ISB` 找到同一解释器。仓库根执行：
 
 ```sh
 python3 -ISB -m unittest discover -s tests -v
 ```
 
-[处理器离线测试](../tests/test_package.py)装配双文件包，启动实际入口，用模拟宿主和本机 Unix 套接字验证描述、调用方、票据、父编号、输入回执、换绑和停机。另注入业务异常检查 `fail`。它不验证数据库提交或实际宿主调度。
+- [处理器](../tests/test_package.py)：直接交接、旧票据拒绝、一次性字节流、逐条回执、零条完成、打回、失败和中断。
+- [清单](../tests/test_app.py)：无回调、账号分区、并发修订语义、SQLite 事务、重启重放。
+- [统计与组合包](../tests/test_stats.py)：多页查询、父请求关联、交错请求各自的设置快照、撤权或坏页不返回部分结果、取消与换绑；逐一启动组合包内的三个入口。
 
-[应用离线测试](../tests/test_app.py)启动清单成品，模拟无依赖的宿主，检查 `ear.app` 2.0 单向调用、旧协议与伪造参数拒绝、跨账号隔离、停机和重启。SQLite 写入与回执必须一起提交或回滚。
+## 用 Core 检查成品
+
+从可信的 Ear Server 源码根运行其 `tools.ear_check`。下例的 `DIR` 为装配输出绝对路径，`TENON` 为宿主二进制。第一条只检查静态包；第二条会执行应用，须先独立核对并批准指纹。
+
+```sh
+uv run --locked python -m tools.ear_check package "$DIR" --tenon "$TENON"
+uv run --locked python -m tools.ear_check app "$DIR" --tenon "$TENON" --approve "$FINGERPRINT"
+```
+
+组合包用 `--module` 指定完整模块 ID；统计应用的受控读取测试另加 `--allow-records`。处理器用 `processor` 子命令，不指定样本时只检查准入；要跑文本计数可加 `--input /path/to/synthetic.txt --type text_note --media-type text/plain`。具体参数及安全边界以 [Server 同版工具说明](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/docs/development/tenon.md#模块作者验收)为准。
 
 ## 本机临时实例
 
-仅在可信 Linux 开发机以非 root 账号运行。需要本机 Docker、Rust 工具链、uv、Python 3.14 和可信源码。按 [CI 中的固定修订](../.github/workflows/check.yml)准备 Tenon Host 和 Ear 源码，分别设置 `HOST`、`EAR` 为两个源码根的绝对路径。使用独立源码副本，不复用生产实例。Ear 修订须提供 `tests.integration.standard_core`。
+只在可信 Linux 开发机以非 root 账号运行。准备本机 Docker、Rust、uv、Python 3.14 和配套的 Tenon Host、Ear 源码，分别设置 `HOST`、`EAR` 为两个源码根的绝对路径。使用独立源码副本，先核对 [CI](../.github/workflows/check.yml) 所固定的修订。以下在模板根目录执行：
 
 ```sh
 set -eu
@@ -24,29 +35,22 @@ set -eu
 cargo build --release --locked --manifest-path "$HOST/Cargo.toml"
 uv sync --project "$EAR" --locked --no-dev --python 3.14
 docker pull postgres:17-alpine
-"$EAR/.venv/bin/python" -ISB tests/live.py \
-  --ear "$EAR" --ear-python "$EAR/.venv/bin/python" \
-  --tenon "$HOST/target/release/tenon"
-"$EAR/.venv/bin/python" -ISB tests/live.py --app \
-  --ear "$EAR" --ear-python "$EAR/.venv/bin/python" \
-  --tenon "$HOST/target/release/tenon"
+live() {
+  "$EAR/.venv/bin/python" -ISB tests/live.py "$@" --ear "$EAR" \
+    --ear-python "$EAR/.venv/bin/python" --tenon "$HOST/target/release/tenon"
+}
+live --bundle
 ```
 
-[联调脚本](../tests/live.py)只接收工具和源码路径。它新建无网络 PostgreSQL 容器，使用私有 Unix 套接字、`package_test` 数据库和 `ear_integration` 集群名。测试 Core 一次初始化并生成运行包；两个包都按检查所得指纹安装。脚本核对回环 `/info` 的实例身份后才注册合成账号、授权和操作，退出时清理容器及临时运行根。
+[联调脚本](../tests/live.py)只接收可信源码及工具路径。每轮创建无网络 PostgreSQL、私有 Unix 套接字、临时 Core 和 Tenon 运行根，按检查所得指纹安装当次合成包。核对回环 `/info` 的实例身份、模式和协议后才注册合成账号，退出时自动清理。可单独验收：
 
-`--app` 只授权清单提供、Core 消费 `ear.app`，不授予反向服务许可。验证两个设备会话、两个账号复用同一批 ID 时的隔离、并发修订冲突、撤权、重启后指纹不变和原请求重放。它不能代替两端真机和草稿恢复验收。默认处理器验收如下：
-
-| 合成输入或操作 | 预期 |
+| 命令 | 重点 |
 |---|---|
-| 未授权、输入类型不符或撤权后首次上传 | 无任务；授权不会触发历史补算 |
-| `你好，Ear`，同 ID 重传 | 一条 `字符数：6`，其他账号不可见 |
-| 空文件 | 成功、零条结果 |
-| 非法 UTF-8 / 超过 128 KiB | `rejected`，分别为 `invalid-input` / `input-too-large`，无结果记录 |
-| 撤销本人授权 | 仍能读取原先的记录 |
+| `live` | 处理器输入授权、首次收件、正确计数、空文件零条、非法编码及超限打回、撤权 |
+| `live --app` | 无反调许可的清单；两设备并发编辑、账号隔离、重启后读回和重放 |
+| `live --stats` | 未授权 403、21 条记录跨页、跨日归属、账号设置和撤权 |
+| `live --bundle` | 三个模块共同运行，分别启用和授权；同一账号下统计基础记录及处理器结果 |
 
-PR 和 `main`、`dev` 推送运行离线测试。模板原仓库的 `main` 推送还执行真实联调；派生仓库可在审阅代码后手动触发 **Actions → Package checks → Run workflow**。更换业务时同步修改两套测试。
+PR 和 `main`、`dev` 推送运行离线测试。模板原仓库 `main` 推送另跑真实联调；派生仓库可在审阅后手动触发 **Package checks**。合成 HTTP 会话不能代替客户端真机和草稿恢复验收。
 
-## 常见问题
-
-- **在线目录找不到模块**：核对实例、[角色许可](delivery.md#按角色授予服务许可)、服务主版本及 `describe({})` 的内容。清单要求 Core 支持 `ear.app` 2.0，不能根据 HTTP 版本猜测；处理器另须绑定 `ear.task_context` 2.x。进程 Ready 不等于业务准入。
-- **提交后没有结果**：查本人原批次终态，区分成功零条、打回和失败。不要在工单里粘贴原件、凭据或完整协议帧。
+目录里找不到模块时，核对实例、[服务许可](delivery.md#按角色授予服务许可)、版本和 `describe`，进程 Ready 不等于 Core 准入。看不到结果时先查本人任务终态或应用业务状态，不要上传原件、凭据或完整控制帧排障。

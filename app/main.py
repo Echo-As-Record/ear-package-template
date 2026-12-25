@@ -163,9 +163,11 @@ def run(db, incoming):
 
 def main():
     os.umask(0o077)
-    manifest = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
+    root = ROOT if (ROOT / "package.toml").is_file() else ROOT.parent
+    manifest = tomllib.loads((root / "package.toml").read_text(encoding="utf-8"))
     package = manifest["package"]
-    (module,) = manifest["modules"]
+    entry = "./" + Path(__file__).resolve().relative_to(root).as_posix()
+    (module,) = (m for m in manifest["modules"] if m["command"] == [entry])
     name = f"{package['namespace']}.{package['id']}.{module['id']}"
     init = read()
     params = init["params"]

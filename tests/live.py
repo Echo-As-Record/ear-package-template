@@ -157,7 +157,14 @@ class Client:
             status=204,
         )
 
-    def upload(self, data, kind="text_note"):
+    def upload(
+        self,
+        data,
+        kind="text_note",
+        *,
+        started_at="2026-12-20T12:00:00Z",
+        ended_at=None,
+    ):
         raw = str(uuid.uuid7())
         meta = {
             "id": raw,
@@ -166,8 +173,8 @@ class Client:
             "media_type": "text/plain",
             "file_name": "sample.txt",
             "capture_device_id": str(uuid.uuid7()),
-            "started_at": "2026-12-20T12:00:00Z",
-            "ended_at": None,
+            "started_at": started_at,
+            "ended_at": ended_at,
             "timezone": "UTC",
             "source_type": None,
             "source_id": None,
@@ -222,6 +229,7 @@ def exercise(client, identity):
     assert (
         module["granted_inputs"] == [] and client.request("GET", GRANTS)["grants"] == []
     )
+    assert "has_settings" not in module
     before = client.upload(b"before")
     assert task(before) is None
     approved = client.request(
@@ -283,29 +291,38 @@ def exercise(client, identity):
 DAY = "2026-12-31"
 
 
-def app_entry(client, identity):
+def app_entry(client, identity, *, stats=False):
     entry = until(lambda: client.entry(identity))
     assert entry["role"] == "app" and re.fullmatch(
         "[0-9a-f]{64}", entry["app_revision"]
     )
     assert "availability" not in entry and "granted_scope_ids" not in entry
-    assert entry["requested_permissions"] == entry["egress_scopes"] == []
-    assert entry["granted_permissions"] == entry["granted_scopes"] == []
+    assert entry["egress_scopes"] == entry["granted_scopes"] == []
+    if stats:
+        assert entry["has_settings"] is True and entry["requested_permissions"] == [
+            "records.read"
+        ]
+    else:
+        assert "has_settings" not in entry
+        assert entry["requested_permissions"] == entry["granted_permissions"] == []
     return entry
 
 
-def app_access(client, entry, enabled):
+def app_access(client, entry, enabled, *, read=False):
+    permissions = ["records.read"] if read else []
     updated = client.request(
         "PUT",
         f"{GRANTS}/{entry['id']}",
         {
             "base_policy_revision": entry["policy_revision"],
             "enabled": enabled,
-            "granted_permissions": [],
+            "granted_permissions": permissions,
             "granted_scope_ids": [],
         },
     )
-    assert updated["enabled"] is enabled and not updated["granted_permissions"]
+    assert (
+        updated["enabled"] is enabled and updated["granted_permissions"] == permissions
+    )
     return updated
 
 
@@ -313,16 +330,21 @@ def page_path(entry):
     return f"{API}/modules/{entry['id']}/resources/{entry['app_revision']}/default"
 
 
-class DayList:
+class Page:
     """每台设备读取自己的目录和页面；按页面映射构造业务调用，不拼接逻辑服务名。"""
 
-    def __init__(self, client, identity):
+    def __init__(self, client, identity, *, stats=False):
         self.client = client
-        self.entry = app_entry(client, identity)
+        self.entry = app_entry(client, identity, stats=stats)
         assert self.entry["enabled"]
         page = client.request("GET", page_path(self.entry))
         self.calls = page["calls"]
-        assert set(self.calls) == {"index", "load", "save", "delete"}
+        if stats:
+            assert set(self.calls) == {"index", "load"} and page["actions"] == []
+            assert page["requires"] == ["dated_list", "readonly_list"]
+            assert page["content"][0]["content"][0]["bind"] == "data.load.sheet.items"
+        else:
+            assert set(self.calls) == {"index", "load", "save", "delete"}
         assert page["document"]["source"] == "data.load.sheet"
         assert page["document"]["list_field"] == "items"
 
@@ -346,9 +368,11 @@ class DayList:
             "index", {"view.start_date": start, "view.end_date": end}, status=status
         )
 
-    def load(self, *, status=200):
-        return self.call("load", {"view.date": DAY}, status=status)
+    def load(self, date=DAY, *, status=200):
+        return self.call("load", {"view.date": date}, status=status)
 
+
+class DayList(Page):
     def save(self, draft, *, request_id=None, status=200):
         return self.call(
             "save",
@@ -410,8 +434,8 @@ def concurrent_edits(first, second, sheet):
 
 
 def exercise_app(client, second, other, identity):
-    client.login("alpha", second_device=second)
-    other.login("beta")
+    client.login("listalpha", second_device=second)
+    other.login("listbeta")
     initial = app_entry(client, identity)
     assert not initial["enabled"] and not app_entry(other, identity)["enabled"]
     assert client.request("GET", GRANTS)["grants"] == []
@@ -521,20 +545,127 @@ def check_restart(client, second, other, identity, saved):
     )
 
 
+def exercise_stats(client, identity, processor=None):
+    """同一账号跨设备改设置。不同账号、应用和处理器的授权互不替代。"""
+    peer, other = Client(client.port), Client(client.port)
+    client.login("statsalpha", second_device=peer)
+    other.login("statsbeta")
+    initial = app_entry(client, identity, stats=True)
+    assert not initial["enabled"] and not initial["granted_permissions"]
+    settings_path = f"{API}/users/me/module-settings/{identity}"
+    before = client.request("GET", settings_path)
+    assert before["id"] == identity and before["settings"] == {"by_type": False}
+    assert before["settings_schema"]["properties"]["by_type"]["default"] is False
+    assert (
+        other.request("GET", settings_path)["settings_revision"]
+        != before["settings_revision"]
+    )
+    change = {
+        "base_settings_revision": before["settings_revision"],
+        "settings": {"by_type": True},
+    }
+    client.request(
+        "PUT", settings_path, change | {"settings": {"by_type": 1}}, status=422
+    )
+    enabled = app_access(client, initial, True)
+    page = Page(client, identity, stats=True)
+    stamp = "2026-12-20"
+    denied = page.load(stamp, status=403)
+    assert denied["permission_request"]["missing_permissions"] == ["records.read"]
+    assert page.index(status=403)["type"].endswith("/permission-denied")
+    granted = app_access(client, enabled, True, read=True)
+    assert granted["app_revision"] == initial["app_revision"]
+    assert page.index() == {"days": []}
+    # 一天 21 条，强制翻页。最后一条跨午夜，只在开始日计一次。
+    for _ in range(20):
+        client.upload(b"synthetic, not returned", kind="sample")
+    client.upload(
+        b"cross-day",
+        kind="sample",
+        started_at=stamp + "T23:50:00Z",
+        ended_at="2026-12-21T00:20:00Z",
+    )
+    assert page.index() == {"days": [stamp]}
+
+    def rows(date, total, **counts):
+        items = [{"id": "total", "text": f"记录总数：{total}"}]
+        items.extend(
+            {"id": f"type-{key}", "text": f"{key}：{value}"}
+            for key, value in counts.items()
+        )
+        return {"sheet": {"date": date, "items": items}}
+
+    assert page.load(stamp) == rows(stamp, 21)
+    assert page.load("2026-12-21") == rows("2026-12-21", 0)
+    changed = peer.request("PUT", settings_path, change)
+    assert changed["settings_revision"] != before["settings_revision"]
+    client.request("PUT", settings_path, change, status=409)
+    assert client.request("GET", settings_path)["settings"] == {"by_type": True}
+    assert page.load(stamp) == rows(stamp, 21, base=21)
+    assert other.request("GET", settings_path)["settings"] == {"by_type": False}
+    app_access(other, app_entry(other, identity, stats=True), True, read=True)
+    beta = Page(other, identity, stats=True)
+    assert beta.index() == {"days": []}
+    other.upload(b"beta", kind="sample")
+    assert beta.load(stamp) == rows(stamp, 1)
+    assert page.load(stamp) == rows(stamp, 21, base=21)
+    if processor:
+        proc = until(lambda: client.entry(processor))
+        assert not proc["granted_inputs"]
+        client.request(
+            "PUT",
+            f"{GRANTS}/{processor}",
+            {"base_policy_revision": proc["policy_revision"], "confirm_inputs": True},
+        )
+        raw = client.upload(b"new text")
+        path = f"{API}/processing?raw_data_id={raw}&processor={processor}&limit=1"
+        until(lambda: client.request("GET", path)["items"][0]["status"] == "succeeded")
+        assert page.load(stamp) == rows(stamp, 23, base=22, character_count=1)
+    # 先仅撤回 records.read，再彻底撤销，核对两种 403 的区别。
+    current = app_entry(client, identity, stats=True)
+    assert current["policy_revision"] == granted["policy_revision"]
+    app_access(client, current, True)
+    assert page.load(stamp, status=403)["type"].endswith("/permission-denied")
+    grant = next(
+        g for g in peer.request("GET", GRANTS)["grants"] if g["id"] == identity
+    )
+    peer.revoke(grant)
+    assert page.load(stamp, status=403)["type"].endswith("/module-disabled")
+    assert client.request("GET", settings_path)["settings"] == {"by_type": True}
+    assert beta.load(stamp) == rows(stamp, 1)
+    print(f"{identity}：分页、跨日、双设备设置、账号隔离和两级撤权通过。", flush=True)
+
+
 def check(root, args, dsn):
     source, platform, runtime = root / "source", root / "platform", root / "runtime"
-    options = ("--app",) if args.app else ()
+    options = [args.mode] if args.mode else []
     run(sys.executable, "-ISB", ROOT / "tools/pack.py", *options, source)
     doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
-    (module,) = doc["modules"]
-    if args.app:
-        assert module["provides"] == {"ear.app": ["2.0"]}
-        assert not module.get("requires") and not module.get(
+    package = doc["package"]
+    modules = {
+        f"{package['namespace']}.{package['id']}.{m['id']}": m for m in doc["modules"]
+    }
+    roles = {}
+    for identity, module in modules.items():
+        (role,) = module["provides"]
+        kind = (
+            "processor"
+            if role == "ear.processor"
+            else "stats"
+            if module.get("requires")
+            else "app"
+        )
+        assert module["provides"] == {role: ["2.0"]} and not module.get(
             "allow_additional_requires"
         )
-    identity = ".".join(
-        [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
+        assert role in ("ear.processor", "ear.app") and kind not in roles
+        roles[kind] = identity
+    expected = (
+        {"processor", "app", "stats"}
+        if args.mode == "--bundle"
+        else {args.mode[2:] if args.mode else "processor"}
     )
+    assert roles.keys() == expected
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -570,26 +701,31 @@ def check(root, args, dsn):
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )
-    # 清单应用只接受 Core 调用；若引入了反向依赖，这里不会额外授权来掩盖问题。
-    role = "ear.app" if args.app else "ear.processor"
-    manage("grant", identity, "provide", role)
-    manage("grant", CORE, "consume", role)
-    if not args.app:
-        manage("grant", CORE, "provide", "ear.task_context")
-        manage("grant", identity, "consume", "ear.task_context")
+    # 同包不共享许可。对同一个 Core 去重授权，但为每个实际提供者分别开通服务。
+    grants = set()
+    for identity, module in modules.items():
+        for service in module["provides"]:
+            grants.add((identity, "provide", service))
+            grants.add((CORE, "consume", service))
+        for required in module.get("requires", []):
+            grants.add((CORE, "provide", required["service"]))
+            grants.add((identity, "consume", required["service"]))
+    for grant in sorted(grants):
+        manage("grant", *grant)
     manage("enable", CORE)
-    manage("enable", identity)
-    client = Client(port)
+    for identity in modules:
+        manage("enable", identity)
     with running(tenon, port, instance):
-        if not args.app:
-            exercise(client, identity)
+        if "processor" in roles:
+            exercise(Client(port), roles["processor"])
+        if "stats" in roles:
+            exercise_stats(Client(port), roles["stats"], roles.get("processor"))
+        if "app" not in roles:
             return
-        second = Client(port)
-        other = Client(port)
-        saved = exercise_app(client, second, other, identity)
-    # 退出上一个宿主并等待其完整回收后，再用同一私有运行根启动。
+        client, second, other = Client(port), Client(port), Client(port)
+        saved = exercise_app(client, second, other, roles["app"])
     with running(tenon, port, instance):
-        check_restart(client, second, other, identity, saved)
+        check_restart(client, second, other, roles["app"], saved)
 
 
 @contextmanager
@@ -638,9 +774,16 @@ if __name__ == "__main__":
         help="其已同步依赖的 Python 3.14 解释器",
     )
     parser.add_argument("--tenon", required=True, type=Path, help="受信 Tenon 二进制")
-    parser.add_argument(
-        "--app", action="store_true", help="仅验收日期清单应用，默认只验收处理器"
-    )
+    modes = parser.add_mutually_exclusive_group()
+    for option, label in (
+        ("--app", "随手清单"),
+        ("--stats", "每日记录统计"),
+        ("--bundle", "三个模块的组合包"),
+    ):
+        modes.add_argument(
+            option, action="store_const", dest="mode", const=option, help="验收" + label
+        )
+
     args = parser.parse_args()
     if not __debug__ or sys.version_info < (3, 14) or os.getuid() == 0:
         parser.error("此验收工具要求非 root、Python 3.14+，且不关闭断言")

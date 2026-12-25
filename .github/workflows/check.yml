@@ -48,7 +48,7 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
-          checkout_at Echo-As-Record 02e46ff4c708526bbb09ddd37877677ff6400f40
+          checkout_at Echo-As-Record 6520c614533f3ac34c7dfa5379e07afadcc04127
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
           docker pull postgres:17-alpine

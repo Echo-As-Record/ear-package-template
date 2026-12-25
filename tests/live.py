@@ -14,8 +14,10 @@ import tempfile
 import time
 import tomllib
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Barrier
 
 ROOT = Path(__file__).resolve().parents[1]
 API = "/api/dev0-2"
@@ -118,21 +120,42 @@ class Client:
             conn.request(method, path, body, self.headers | {"Content-Type": mime})
             reply = conn.getresponse()
             data = reply.read()
-            if reply.status != status:
+            expected = status if isinstance(status, tuple) else (status,)
+            if reply.status not in expected:
                 raise RuntimeError(
                     f"{method} {path.partition('?')[0]}: HTTP {reply.status}，预期 {status}"
                 )
-            return None if status == 204 else json.loads(data)
+            value = None if reply.status == 204 else json.loads(data)
+            return (reply.status, value) if isinstance(status, tuple) else value
         finally:
             conn.close()
 
-    def login(self, name):
+    def login(self, name, *, second_device=None):
         account = {"username": name, "password": secrets.token_hex(16)}
         self.request("POST", API + "/auth/register", account, 201)
-        session = self.request(
-            "POST", API + "/auth/login", account | {"device_id": str(uuid.uuid7())}
+
+        def sign_in(client):
+            session = client.request(
+                "POST", API + "/auth/login", account | {"device_id": str(uuid.uuid7())}
+            )
+            client.headers = {"Authorization": "Bearer " + session["access_token"]}
+            return session["user"]["id"]
+
+        user = sign_in(self)
+        if second_device is not None:
+            second_user = sign_in(second_device)
+            assert second_user == user and self.headers != second_device.headers
+
+    def entry(self, identity):
+        modules = self.request("GET", API + "/modules")["modules"]
+        return next((m for m in modules if m["id"] == identity), None)
+
+    def revoke(self, grant):
+        self.request(
+            "DELETE",
+            f"{GRANTS}/{grant['id']}?base_policy_revision={grant['policy_revision']}",
+            status=204,
         )
-        self.headers = {"Authorization": "Bearer " + session["access_token"]}
 
     def upload(self, data, kind="text_note"):
         raw = str(uuid.uuid7())
@@ -176,20 +199,12 @@ class Client:
 def exercise(client, identity):
     client.login("alpha")
 
-    def entry():
-        return next(
-            (
-                m
-                for m in client.request("GET", API + "/modules")["modules"]
-                if m["id"] == identity
-            ),
-            None,
-        )
-
     def task(raw):
-        return client.request("GET", f"{API}/raw-data/{raw}/processing/{identity}")[
-            "latest"
-        ]
+        page = client.request(
+            "GET", f"{API}/processing?raw_data_id={raw}&processor={identity}&limit=1"
+        )
+        assert page["next_cursor"] is None
+        return page["items"][0] if page["items"] else None
 
     def done(raw):
         current = task(raw)
@@ -203,7 +218,7 @@ def exercise(client, identity):
     def results(c, batch):
         return c.request("GET", API + "/records?processing_id=" + batch)["items"]
 
-    module = until(entry)
+    module = until(lambda: client.entry(identity))
     assert (
         module["granted_inputs"] == [] and client.request("GET", GRANTS)["grants"] == []
     )
@@ -211,7 +226,7 @@ def exercise(client, identity):
     assert task(before) is None
     approved = client.request(
         "PUT",
-        f"{API}/modules/{identity}/access",
+        f"{GRANTS}/{identity}",
         {"base_policy_revision": module["policy_revision"], "confirm_inputs": True},
     )
     assert approved["granted_inputs"]
@@ -256,24 +271,261 @@ def exercise(client, identity):
         grant["id"] == identity
         and grant["granted_inputs"] == approved["granted_inputs"]
     )
-    client.request(
-        "DELETE",
-        f"{GRANTS}/{identity}?base_policy_revision={grant['policy_revision']}",
-        status=204,
-    )
+    client.revoke(grant)
     assert (
         client.request("GET", GRANTS)["grants"] == []
-        and entry()["granted_inputs"] == []
+        and client.entry(identity)["granted_inputs"] == []
     )
     assert task(client.upload(b"off")) is None and results(client, job["id"]) == [row]
     print("默认停用、不补扫、输入筛选、零条成功、打回、账号隔离和撤权后历史回读通过。")
 
 
+DAY = "2026-12-31"
+
+
+def app_entry(client, identity):
+    entry = until(lambda: client.entry(identity))
+    assert entry["role"] == "app" and re.fullmatch(
+        "[0-9a-f]{64}", entry["app_revision"]
+    )
+    assert "availability" not in entry and "granted_scope_ids" not in entry
+    assert entry["requested_permissions"] == entry["egress_scopes"] == []
+    assert entry["granted_permissions"] == entry["granted_scopes"] == []
+    return entry
+
+
+def app_access(client, entry, enabled):
+    updated = client.request(
+        "PUT",
+        f"{GRANTS}/{entry['id']}",
+        {
+            "base_policy_revision": entry["policy_revision"],
+            "enabled": enabled,
+            "granted_permissions": [],
+            "granted_scope_ids": [],
+        },
+    )
+    assert updated["enabled"] is enabled and not updated["granted_permissions"]
+    return updated
+
+
+def page_path(entry):
+    return f"{API}/modules/{entry['id']}/resources/{entry['app_revision']}/default"
+
+
+class DayList:
+    """每台设备读取自己的目录和页面；按页面映射构造业务调用，不拼接逻辑服务名。"""
+
+    def __init__(self, client, identity):
+        self.client = client
+        self.entry = app_entry(client, identity)
+        assert self.entry["enabled"]
+        page = client.request("GET", page_path(self.entry))
+        self.calls = page["calls"]
+        assert set(self.calls) == {"index", "load", "save", "delete"}
+        assert page["document"]["source"] == "data.load.sheet"
+        assert page["document"]["list_field"] == "items"
+
+    def call(self, slot, values, *, request_id=None, status=200):
+        route = self.calls[slot]
+        args = {key: values[path] for key, path in route["arguments"].items()}
+        if slot in ("save", "delete"):
+            args["request_id"] = request_id or str(uuid.uuid7())
+        envelope = {
+            "app_id": self.entry["id"],
+            "app_revision": self.entry["app_revision"],
+            "service": route["service"],
+            "version": route["version"],
+            "method": route["method"],
+            "arguments": args,
+        }
+        return self.client.request("POST", API + "/app-calls", envelope, status)
+
+    def index(self, start="2026-12-01", end="2027-01-01", *, status=200):
+        return self.call(
+            "index", {"view.start_date": start, "view.end_date": end}, status=status
+        )
+
+    def load(self, *, status=200):
+        return self.call("load", {"view.date": DAY}, status=status)
+
+    def save(self, draft, *, request_id=None, status=200):
+        return self.call(
+            "save",
+            {
+                "view.date": draft["date"],
+                "draft.id": draft["id"],
+                "draft.base_revision": draft.get("revision"),
+                "draft.list": draft["items"],
+            },
+            request_id=request_id,
+            status=status,
+        )
+
+    def delete(self, sheet, *, request_id=None, status=200):
+        return self.call(
+            "delete",
+            {
+                "view.date": sheet["date"],
+                "data.id": sheet["id"],
+                "data.revision": sheet["revision"],
+            },
+            request_id=request_id,
+            status=status,
+        )
+
+
+def new_sheet(text):
+    return {
+        "date": DAY,
+        "id": str(uuid.uuid7()),
+        "items": [{"id": str(uuid.uuid7()), "text": text}],
+    }
+
+
+def edited(sheet, text):
+    (item,) = sheet["items"]
+    return sheet | {"items": [item | {"text": text}]}
+
+
+def concurrent_edits(first, second, sheet):
+    # 真正同时发起两次 HTTP 请求，不预设哪个设备先到达应用。
+    start = Barrier(2, timeout=5)
+    drafts = [edited(sheet, "设备一提交"), edited(sheet, "设备二提交")]
+
+    def submit(device, draft):
+        start.wait()
+        return device.save(draft, status=(200, 409))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(submit, (first, second), drafts))
+    assert sorted(code for code, _ in replies) == [200, 409]
+    index = 0 if replies[0][0] == 200 else 1
+    winner = replies[index][1]
+    assert replies[1 - index][1]["type"].endswith("/revision-conflict")
+    assert winner["items"] == drafts[index]["items"]
+    assert winner["id"] == sheet["id"] and winner["revision"] != sheet["revision"]
+    assert first.load() == second.load() == {"sheet": winner}
+    return winner
+
+
+def exercise_app(client, second, other, identity):
+    client.login("alpha", second_device=second)
+    other.login("beta")
+    initial = app_entry(client, identity)
+    assert not initial["enabled"] and not app_entry(other, identity)["enabled"]
+    assert client.request("GET", GRANTS)["grants"] == []
+    client.request("GET", page_path(initial), status=403)
+    app_access(client, initial, True)
+    first = DayList(client, identity)
+    peer = DayList(second, identity)
+    assert first.load() == peer.load() == {"sheet": None}
+    assert first.index() == {"days": []}
+
+    draft = new_sheet("合成清单")
+    request_id = str(uuid.uuid7())
+    created = first.save(draft, request_id=request_id)
+    assert set(created) == {
+        "id",
+        "date",
+        "revision",
+        "created_at",
+        "updated_at",
+        "items",
+    }
+    assert all(created[key] == value for key, value in draft.items())
+    assert created["revision"] and created["created_at"] and created["updated_at"]
+    assert peer.load() == {"sheet": created}
+    assert peer.save(draft, request_id=request_id) == created
+    conflict = first.save(edited(draft, "不同参数"), request_id=request_id, status=409)
+    assert conflict["type"].endswith("/request-conflict")
+    assert first.index() == peer.index(start=DAY) == {"days": [DAY]}
+    assert first.index(end=DAY) == {"days": []}
+    first.index(end="2027-01-02", status=422)
+
+    # 两台设备都持有初版。第二台先保存，第一台不能拿过期草稿覆盖它。
+    update = edited(created, "第二台设备已编辑")
+    changed = peer.save(update)
+    assert changed["items"] == update["items"] and changed["id"] == created["id"]
+    assert changed["revision"] != created["revision"]
+    assert changed["created_at"] == created["created_at"]
+    stale = first.save(edited(created, "旧草稿"), status=409)
+    assert stale["type"].endswith("/revision-conflict")
+    assert first.load() == {"sheet": changed}
+    winner = concurrent_edits(first, peer, changed)
+
+    # 第二个账号在相同日期写入独立清单，不能看到或覆盖第一个账号的内容。
+    assert other.request("GET", GRANTS)["grants"] == []
+    app_access(other, app_entry(other, identity), True)
+    beta = DayList(other, identity)
+    assert beta.load() == {"sheet": None} and beta.index() == {"days": []}
+    private = beta.save(new_sheet("另一个账号的清单"))
+    assert first.load() == peer.load() == {"sheet": winner}
+    print(
+        f"{identity}：双设备互读、写入重放、并发修订冲突和双账号隔离通过。", flush=True
+    )
+
+    off = app_access(second, app_entry(second, identity), False)
+    assert first.load(status=403)["type"].endswith("/module-disabled")
+    app_access(client, off, True)
+    assert peer.load() == {"sheet": winner}
+    (grant,) = second.request("GET", GRANTS)["grants"]
+    assert grant["role"] == "app" and grant["id"] == identity and grant["enabled"]
+    second.revoke(grant)
+    assert client.request("GET", GRANTS)["grants"] == []
+    assert not app_entry(client, identity)["enabled"]
+    assert first.load(status=403)["type"].endswith("/module-disabled")
+    assert beta.load() == {"sheet": private}
+    return first, winner, private, draft, request_id, created, beta.entry
+
+
+def check_restart(client, second, other, identity, saved):
+    old, winner, private, draft, first_request, created, beta_before = saved
+    current = app_entry(client, identity)
+    assert current["app_revision"] == old.entry["app_revision"]
+    assert (
+        app_entry(other, identity)["policy_revision"] != beta_before["policy_revision"]
+    )
+    other.request(
+        "PUT",
+        f"{GRANTS}/{identity}",
+        {
+            "base_policy_revision": beta_before["policy_revision"],
+            "enabled": False,
+            "granted_permissions": [],
+        },
+        status=409,
+    )
+    assert not current["enabled"] and second.request("GET", GRANTS)["grants"] == []
+    app_access(client, current, True)
+    assert old.load() == {"sheet": winner}
+    first = DayList(client, identity)
+    peer = DayList(second, identity)
+    beta = DayList(other, identity)
+    assert first.load() == peer.load() == {"sheet": winner}
+    assert beta.load() == {"sheet": private}
+    assert first.save(draft, request_id=first_request) == created
+    assert peer.load() == {"sheet": winner}
+    request_id = str(uuid.uuid7())
+    assert peer.delete(winner, request_id=request_id) == {"deleted": True}
+    assert first.delete(winner, request_id=request_id) == {"deleted": True}
+    assert first.load() == peer.load() == {"sheet": None}
+    assert first.index() == {"days": []}
+    assert beta.load() == {"sheet": private} and beta.index() == {"days": [DAY]}
+    print("停用、撤权、重启换绑、重新授权后私有数据回读与删除重放通过。", flush=True)
+
+
 def check(root, args, dsn):
     source, platform, runtime = root / "source", root / "platform", root / "runtime"
-    run(sys.executable, "-ISB", ROOT / "tools/pack.py", source)
+    options = ("--app",) if args.app else ()
+    run(sys.executable, "-ISB", ROOT / "tools/pack.py", *options, source)
     doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
     (module,) = doc["modules"]
+    if args.app:
+        assert module["provides"] == {"ear.app": ["1.0"]}
+        (dependency,) = module["requires"]
+        assert dependency["service"] == "ear.context" and dependency["version"] == "2.0"
+        assert dependency.get("optional", False) is False
     identity = ".".join(
         [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
     )
@@ -312,15 +564,33 @@ def check(root, args, dsn):
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )
-    for provider, consumer, svc in [
-        (CORE, identity, "ear.task_context"),
-        (identity, CORE, "ear.processor"),
-    ]:
+    context, role = (
+        ("ear.context", "ear.app")
+        if args.app
+        else ("ear.task_context", "ear.processor")
+    )
+    for provider, consumer, svc in [(CORE, identity, context), (identity, CORE, role)]:
         manage("grant", provider, "provide", svc)
         manage("grant", consumer, "consume", svc)
     manage("enable", CORE)
     manage("enable", identity)
     client = Client(port)
+    with running(tenon, port, instance):
+        if not args.app:
+            exercise(client, identity)
+            return
+        second = Client(port)
+        other = Client(port)
+        saved = exercise_app(client, second, other, identity)
+    # 退出上一个宿主并等待其完整回收后，再用同一私有运行根启动。
+    with running(tenon, port, instance):
+        check_restart(client, second, other, identity, saved)
+
+
+@contextmanager
+def running(tenon, port, instance):
+    # 重启时也要先用不带任何账号凭据的探针核对实例。
+    probe = Client(port)
     with subprocess.Popen(
         [*tenon, "run"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True
     ) as host:
@@ -329,16 +599,17 @@ def check(root, args, dsn):
             if host.poll() is not None:
                 raise RuntimeError("Tenon 提前退出")
             try:
-                info = client.request("GET", "/info")
+                info = probe.request("GET", "/info")
             except (ConnectionError, TimeoutError):
                 return False
             # 即使有端口竞争，也绝不向未经核对的已有服务注册或上传。
             assert info["instance_id"] == instance and info["mode"] == "normal"
+            assert API.removeprefix("/api/") in info["api_versions"]
             return True
 
         try:
             until(ready)
-            exercise(client, identity)
+            yield
         finally:
             if host.poll() is None:
                 try:
@@ -362,6 +633,9 @@ if __name__ == "__main__":
         help="其已同步依赖的 Python 3.14 解释器",
     )
     parser.add_argument("--tenon", required=True, type=Path, help="受信 Tenon 二进制")
+    parser.add_argument(
+        "--app", action="store_true", help="仅验收日期清单应用，默认只验收处理器"
+    )
     args = parser.parse_args()
     if not __debug__ or sys.version_info < (3, 14) or os.getuid() == 0:
         parser.error("此验收工具要求非 root、Python 3.14+，且不关闭断言")

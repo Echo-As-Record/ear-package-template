@@ -1,0 +1,22 @@
+manifest_version = 1
+
+[package]
+namespace = "example"
+id = "daylist"
+version = "0.1.0"
+
+[[modules]]
+id = "main"
+name = "随手清单"
+description = "按日期写下几件事，调整顺序，在另一台设备继续编辑。"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./main.py"]
+
+[modules.provides]
+"ear.app" = ["1.0"]
+
+[[modules.requires]]
+service = "ear.context"
+version = "2.0"
+optional = false

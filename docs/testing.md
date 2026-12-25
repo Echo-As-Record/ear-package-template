@@ -10,7 +10,9 @@
 python3 -ISB -m unittest discover -s tests -v
 ```
 
-[离线测试](../tests/test_package.py)装配双文件包，启动实际入口，用模拟宿主和本机 Unix 套接字验证描述、调用方、票据、父编号、输入回执、换绑和停机。另注入业务异常检查 `fail`。它不验证数据库提交或实际宿主调度。
+[处理器离线测试](../tests/test_package.py)装配双文件包，启动实际入口，用模拟宿主和本机 Unix 套接字验证描述、调用方、票据、父编号、输入回执、换绑和停机。另注入业务异常检查 `fail`。它不验证数据库提交或实际宿主调度。
+
+[应用离线测试](../tests/test_app.py)额外启动独立的清单成品，核对真实入口、父编号、取消、换绑、迟到回复拒绝，并验证 SQLite 修订和回执一起提交或回滚。
 
 ## 2. 本机临时实例
 
@@ -25,9 +27,14 @@ docker pull postgres:17-alpine
 "$EAR/.venv/bin/python" -ISB tests/live.py \
   --ear "$EAR" --ear-python "$EAR/.venv/bin/python" \
   --tenon "$HOST/target/release/tenon"
+"$EAR/.venv/bin/python" -ISB tests/live.py --app \
+  --ear "$EAR" --ear-python "$EAR/.venv/bin/python" \
+  --tenon "$HOST/target/release/tenon"
 ```
 
-[联调脚本](../tests/live.py)只接收工具和源码路径。它新建无网络 PostgreSQL 容器，使用私有 Unix 套接字、`package_test` 数据库和 `ear_integration` 集群名。测试 Core 一次初始化并生成运行包；两个包都按检查所得指纹安装。脚本核对回环 `/info` 的实例身份后才注册合成账号、授权和上传，退出时清理容器及临时运行根。
+[联调脚本](../tests/live.py)只接收工具和源码路径。它新建无网络 PostgreSQL 容器，使用私有 Unix 套接字、`package_test` 数据库和 `ear_integration` 集群名。测试 Core 一次初始化并生成运行包；两个包都按检查所得指纹安装。脚本核对回环 `/info` 的实例身份后才注册合成账号、授权和操作，退出时清理容器及临时运行根。
+
+`--app` 验证[清单](app.md)的两设备会话、账号隔离、并发编辑、旧修订拒绝、撤权、重启后指纹不变和写入回放。它不验证客户端系统密钥或真实草稿。默认处理器验收如下：
 
 | 合成输入或操作 | 预期 |
 |---|---|

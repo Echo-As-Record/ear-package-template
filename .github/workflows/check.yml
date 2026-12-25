@@ -52,14 +52,13 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
-          checkout_at Echo-As-Record 549363f1e9417bdc82574e81098bfef4cb159bf1
+          checkout_at Echo-As-Record 71ba6bdae22e993b69073b0069cafb0e426c2701
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
           docker pull postgres:17-alpine
-      - name: Synthetic end-to-end test
+      - name: Synthetic processor and one-way ear.app 2.0 tests
         run: |
           python="$RUNNER_TEMP/Echo-As-Record/.venv/bin/python"
-          "$python" -ISB tests/live.py --ear "$RUNNER_TEMP/Echo-As-Record" \
-            --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"
-          "$python" -ISB tests/live.py --app --ear "$RUNNER_TEMP/Echo-As-Record" \
-            --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"
+          args=(--ear "$RUNNER_TEMP/Echo-As-Record" --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon")
+          "$python" -ISB tests/live.py "${args[@]}"
+          "$python" -ISB tests/live.py --app "${args[@]}"

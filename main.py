@@ -14,15 +14,24 @@ MANIFEST = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
 PACKAGE = MANIFEST["package"]
 (MODULE,) = MANIFEST["modules"]
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
-SPEC = MODULE["extensions"]["ear"]["processor"]
 CORE, CONTEXT = "ear.core.main", "ear.task_context"
-MAX_INPUT = 128 * 1024  # 示例业务限额，小于一个 1 MiB 窗口。
 FRAME_LIMIT = 1024 * 1024
 
+# 从这里改业务。describe 不携带模块身份、票据或用户信息。
+MAX_INPUT = 128 * 1024  # 示例业务限额，小于一个 1 MiB 窗口。
+DESCRIPTION = {
+    "inputs": [
+        {"type": "text_note", "unformatted": True, "media_types": ["text/plain"]}
+    ],
+    "outputs": [{"type": "character_count", "evidence": "computed"}],
+    "formats": [],
+}
 
-# 从这里改业务。输入只属于本次任务；不保存原文，不自选用户、来源或记录 ID。
+
 def process(data: bytes, source: dict) -> list[dict]:
     text = data.decode("utf-8")
+    if not text:
+        return []  # 正常处理但没有产出；仍须随 complete 提交完整输入回执。
     return [
         {
             "type": "character_count",
@@ -47,7 +56,7 @@ def send(**fields):
     sys.stdout.buffer.flush()
 
 
-def reject(key, code):
+def rpc_error(key, code):
     send(id=key, error={"code": code, "message": "request rejected"})
 
 
@@ -114,12 +123,6 @@ class Module:
     """刻意只支持一个服务、一个必要依赖和一次在途调用；不是通用 RPC 库。"""
 
     def __init__(self):
-        stamp = json.loads(
-            (ROOT / "ear-delivery.json").read_bytes(), object_pairs_hook=unique
-        )
-        self.proof = stamp["proof"]  # 管理员暂存时生成，不属于开发者提交的两个文件。
-        if not re.fullmatch(r"[a-f0-9]{64}", self.proof):
-            raise ValueError("invalid proof")
         self.binding = None
         self.revision = -1
         self.outgoing = 0
@@ -136,7 +139,7 @@ class Module:
             (
                 item["id"]
                 for item in view["bindings"]
-                if item["provider"] == CORE and item["version"].startswith("1.")
+                if item["provider"] == CORE and item["version"].startswith("2.")
             ),
             None,
         )
@@ -159,9 +162,7 @@ class Module:
             raise Interrupted
         return reply["result"]
 
-    async def start(self, key, ticket):
-        binding = self.binding
-
+    async def start(self, key, ticket, binding):
         async def call(method, args, **extra):
             if not binding or self.binding != binding:
                 raise Interrupted
@@ -181,24 +182,31 @@ class Module:
 
         try:
             # 只有 accept 是 start 的子调用；响应 start 后，计算在独立任务中继续。
-            source = await call(
-                "accept", {"ticket": ticket, "proof": self.proof}, parent_id=key
-            )
+            source = await call("accept", {"ticket": ticket}, parent_id=key)
             auth = {"handle": source["handle"]}
+            size = source["file_size_bytes"]
+            if (
+                not isinstance(source["handle"], str)
+                or not source["handle"]
+                or type(size) is not int
+                or size < 0
+            ):
+                raise Interrupted
             send(id=key, result={"accepted": True})
             self.parent = None
+
+            async def reject(reason, message):
+                await call("reject", auth | {"reason": reason, "message": message})
+
             if (
                 source["type"] != "text_note"
                 or source["format"] is not None
                 or source["media_type"] != "text/plain"
             ):
-                await call("fail", auth | {"reason": "invalid-input"})
+                await reject("invalid-input", "仅支持无格式的纯文本笔记。")
                 return
-            size = source["file_size_bytes"]
-            if type(size) is not int or size < 0:
-                raise Interrupted
             if size > MAX_INPUT:
-                await call("fail", auth | {"reason": "input-too-large"})
+                await reject("input-too-large", "文本超过 128 KiB 上限。")
                 return
             data = b""
             if size:
@@ -207,7 +215,11 @@ class Module:
             try:
                 records = process(data, source)
             except UnicodeDecodeError:
-                await call("fail", auth | {"reason": "invalid-input"})
+                await reject("invalid-input", "文本不是有效的 UTF-8。")
+                return
+            except Exception:  # noqa: BLE001
+                # 业务函数可替换，异常不出模块。通信结果未知时不补发另一种终态。
+                await call("fail", auth | {"reason": "processor-failed"})
                 return
             # 回执不是落库保证。失联后由用户按原批次核对，不再发送第二份结果。
             await call(
@@ -221,31 +233,39 @@ class Module:
             )
         except (Interrupted, OSError, EOFError, KeyError, TypeError, ValueError):
             if self.parent is not None:
-                reject(key, -32603)
+                rpc_error(key, -32603)
         finally:
             self.parent = None
 
     def invoke(self, key, params):
         args = params["arguments"]
         if (
-            params["service"] != SPEC["service"]
-            or params["version"] != SPEC["version"]
-            or params["method"] != "start"
+            params["service"] != "ear.processor"
+            or params["version"] != "1.0"
             or params["caller"]["module"] != CORE
             or not params["caller"]["instance"]
             or not isinstance(args, dict)
+        ):
+            rpc_error(key, -32602)
+        elif not self.ready or not self.binding:
+            rpc_error(key, -32008)
+        elif params["method"] == "describe" and not args:
+            send(id=key, result=DESCRIPTION)
+        elif (
+            params["method"] != "start"
             or set(args) != {"ticket"}
             or not isinstance(args["ticket"], str)
             or not args["ticket"]
         ):
-            reject(key, -32602)
-        elif not self.ready or not self.binding:
-            reject(key, -32008)
+            rpc_error(key, -32602)
         elif self.job and not self.job.done():
-            reject(key, -32006)
+            rpc_error(key, -32006)
         else:
             self.parent = key
-            self.job = asyncio.create_task(self.start(key, args["ticket"]))
+            # 在接收 invoke 的这一刻固定绑定，不能等事件循环调度后再取。
+            self.job = asyncio.create_task(
+                self.start(key, args["ticket"], self.binding)
+            )
 
     async def run(self, reader):
         init = await read_frame(reader)
@@ -301,7 +321,7 @@ class Module:
                     if method == "tenon.invoke":
                         self.invoke(key, msg["params"])
                     else:
-                        reject(key, -32601)
+                        rpc_error(key, -32601)
         finally:
             if self.job:
                 self.job.cancel()
@@ -334,4 +354,4 @@ if __name__ == "__main__":
         RecursionError,
     ):
         # 不回显原件、协议帧、凭据或私有路径。
-        sys.exit("模块启动或通信失败，请检查暂存、权限和版本")
+        sys.exit("模块启动或通信失败，请检查绑定、权限和版本")

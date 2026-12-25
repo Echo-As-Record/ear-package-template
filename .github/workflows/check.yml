@@ -22,7 +22,7 @@ jobs:
           python3 -ISB -m unittest discover -s tests -v
           python3 -ISB tools/pack.py "$RUNNER_TEMP/author"
           test -x "$RUNNER_TEMP/author/main.py"
-          test ! -e "$RUNNER_TEMP/author/ear-delivery.json"
+          test -f "$RUNNER_TEMP/author/package.toml"
 
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
   live:
@@ -47,8 +47,8 @@ jobs:
             git -C "$RUNNER_TEMP/$1" checkout -q --detach FETCH_HEAD
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
-          checkout_at tenon-host 2a120cbbf22b080ad6cc1746eb320067976c1a5d
-          checkout_at Echo-As-Record 50c512331008dc32a4de8eb1884d4ed712d1e2b5
+          checkout_at tenon-host f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
+          checkout_at Echo-As-Record 02e46ff4c708526bbb09ddd37877677ff6400f40
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
           docker pull postgres:17-alpine

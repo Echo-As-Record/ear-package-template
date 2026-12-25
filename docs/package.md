@@ -1,6 +1,6 @@
 # 清单与身份
 
-下表以根目录处理器为例。应用另有[独立清单](../app/package.toml)，使用 `ear.app` 1.0 与 `ear.context` 2.0，见[应用指南](app.md)。
+下表以根目录处理器为例。随手清单有[独立清单](../app/package.toml)，只提供 `ear.app` 2.0，无服务依赖。见[应用指南](app.md)。
 
 [返回首页](../README.md) · [实际清单](../package.toml) · [处理流程](processor.md)
 

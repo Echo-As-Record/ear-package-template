@@ -459,7 +459,10 @@ def exercise_app(client, second, other, identity):
     app_access(other, app_entry(other, identity), True)
     beta = DayList(other, identity)
     assert beta.load() == {"sheet": None} and beta.index() == {"days": []}
-    private = beta.save(new_sheet("另一个账号的清单"))
+    # 故意复用文档、条目和请求 ID，验证隔离来自 Core 的 subject，而非 ID 恰好不同。
+    private = beta.save(edited(draft, "另一个账号的清单"), request_id=request_id)
+    assert private["items"][0]["text"] == "另一个账号的清单"
+    assert private["revision"] != created["revision"]
     assert first.load() == peer.load() == {"sheet": winner}
     print(
         f"{identity}：双设备互读、写入重放、并发修订冲突和双账号隔离通过。", flush=True
@@ -512,7 +515,10 @@ def check_restart(client, second, other, identity, saved):
     assert first.load() == peer.load() == {"sheet": None}
     assert first.index() == {"days": []}
     assert beta.load() == {"sheet": private} and beta.index() == {"days": [DAY]}
-    print("停用、撤权、重启换绑、重新授权后私有数据回读与删除重放通过。", flush=True)
+    print(
+        "ear.app 2.0 单向调用：停用、撤权、重启换绑、私有数据回读与删除重放通过。",
+        flush=True,
+    )
 
 
 def check(root, args, dsn):
@@ -522,10 +528,10 @@ def check(root, args, dsn):
     doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
     (module,) = doc["modules"]
     if args.app:
-        assert module["provides"] == {"ear.app": ["1.0"]}
-        (dependency,) = module["requires"]
-        assert dependency["service"] == "ear.context" and dependency["version"] == "2.0"
-        assert dependency.get("optional", False) is False
+        assert module["provides"] == {"ear.app": ["2.0"]}
+        assert not module.get("requires") and not module.get(
+            "allow_additional_requires"
+        )
     identity = ".".join(
         [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
     )
@@ -564,14 +570,13 @@ def check(root, args, dsn):
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )
-    context, role = (
-        ("ear.context", "ear.app")
-        if args.app
-        else ("ear.task_context", "ear.processor")
-    )
-    for provider, consumer, svc in [(CORE, identity, context), (identity, CORE, role)]:
-        manage("grant", provider, "provide", svc)
-        manage("grant", consumer, "consume", svc)
+    # 清单应用只接受 Core 调用；若引入了反向依赖，这里不会额外授权来掩盖问题。
+    role = "ear.app" if args.app else "ear.processor"
+    manage("grant", identity, "provide", role)
+    manage("grant", CORE, "consume", role)
+    if not args.app:
+        manage("grant", CORE, "provide", "ear.task_context")
+        manage("grant", identity, "consume", "ear.task_context")
     manage("enable", CORE)
     manage("enable", identity)
     client = Client(port)

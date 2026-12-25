@@ -95,10 +95,12 @@ def _lookup(db, subject, stamp):
 
 
 def execute(db, subject, slot, args):
-    """四个动作。subject 只来自 Core.resolve，永远不从 args 读取。"""
-    # Core 的分区标识是不透明值，并非客户端文档 ID。
+    """分区只取 Core 传入的 subject，不从客户端业务参数推断。"""
     require(
-        isinstance(subject, str) and 0 < len(subject) <= 128 and "\0" not in subject
+        isinstance(subject, str)
+        and subject.strip()
+        and len(subject) <= 128
+        and "\0" not in subject
     )
     require(isinstance(args, dict))
     if slot == "index":

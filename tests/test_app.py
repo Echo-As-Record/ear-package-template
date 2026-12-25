@@ -11,7 +11,6 @@ import tomllib
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py", "--app"]
@@ -127,22 +126,11 @@ class Sheets(unittest.TestCase):
         with self.assertRaisesRegex(app.Problem, "revision-conflict"):
             self.call("save", create() | {"date": "2026-12-26", "request_id": uid(5)})
 
-    def test_timeout_sweeps_abandoned_callbacks(self):
-        peer = app.App(self.db)
-        peer.binding = "live"
-        peer.ready = True
-        peer.pending = {n: (n + 100, 0.0) for n in range(2, 34)}
-        peer.outgoing = 33
-        with patch.object(app, "send") as send:
-            peer.invoke(150, invoke("call", {"user_context": "synthetic"}))
-        self.assertEqual(list(peer.pending), [34])
-        self.assertEqual(send.call_args.kwargs["params"]["parent_id"], 150)
-
 
 def invoke(method, args):
     return {
         "service": "ear.app",
-        "version": "1.0",
+        "version": "2.0",
         "method": method,
         "arguments": args,
         "caller": {"module": "ear.core.main", "instance": "one"},
@@ -173,46 +161,66 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
         )
         doc = tomllib.loads((out / "package.toml").read_text())
         (module,) = doc["modules"]
-        name = ".".join(
-            (doc["package"]["namespace"], doc["package"]["id"], module["id"])
+        self.assertEqual(
+            (module["version"], doc["package"]["version"]), ("0.2.0", "0.2.0")
         )
+        self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
+        self.assertNotIn("requires", module)
+        self.assertFalse(module.get("allow_additional_requires"))
+        self.module = {
+            "id": ".".join(
+                (doc["package"]["namespace"], doc["package"]["id"], module["id"])
+            ),
+            "version": module["version"],
+        }
+        self.out = out
+        await self.start()
+
+    async def start(self):
         self.proc = await asyncio.create_subprocess_exec(
-            out / "main.py",
-            cwd=root,
+            self.out / "main.py",
+            cwd=self.data.parent,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        self.addAsyncCleanup(self.cleanup)
-        self.view = {
-            "service": "ear.context",
-            "revision": 1,
-            "version": "2.0",
-            "bindings": [{"id": "ctx", "provider": "ear.core.main", "version": "2.0"}],
-        }
+        self.addAsyncCleanup(self.cleanup, self.proc)
         self.send(
             id=1,
             method="tenon.initialize",
             params={
-                "module": {"id": name, "version": module["version"]},
+                "module": self.module,
                 "instance": "app1",
                 "protocol": "1.0",
                 "config": {},
                 "resources": {"data": str(self.data)},
-                "dependencies": [self.view],
+                "dependencies": [],
             },
         )
         self.assertEqual((await self.read())["result"], {})
-        self.assertEqual((await self.read())["method"], "tenon.ready")
-        self.send(id=1, result={})
-        self.send(id=2, method="tenon.invoke", params=invoke("describe", {}))
-        description = (await self.read())["result"]
-        self.assertEqual(description["requested_permissions"], [])
         self.assertEqual(
-            description["pages"]["default"],
-            json.loads((out / "page.json").read_bytes()),
+            await self.read(),
+            {"jsonrpc": "2.0", "id": 1, "method": "tenon.ready", "params": {}},
+        )
+        self.send(id=1, result={})
+        self.next_id = 2
+        description = await self.request(invoke("describe", {}))
+        self.assertEqual(
+            set(description),
+            {"pages", "exports", "requested_permissions", "egress_scopes"},
+        )
+        self.assertEqual(description["requested_permissions"], [])
+        self.assertEqual(description["egress_scopes"], [])
+        self.assertEqual(
+            description["pages"],
+            {"default": json.loads((self.out / "page.json").read_bytes())},
         )
         self.calls = description["pages"]["default"]["calls"]
+        (export,) = description["exports"]
+        self.assertEqual(
+            export["slots"], {c["method"]: slot for slot, c in self.calls.items()}
+        )
+        self.assertEqual(set(export["methods"]), set(export["slots"]))
 
     def send(self, **msg):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}).encode() + b"\n")
@@ -220,73 +228,120 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
     async def read(self):
         return json.loads(await asyncio.wait_for(self.proc.stdout.readline(), 3))
 
-    async def cleanup(self):
-        if self.proc.returncode is None:
-            self.proc.kill()
-        await asyncio.wait_for(self.proc.wait(), 3)
-        self.assertEqual(await self.proc.stderr.read(), b"")
+    async def cleanup(self, proc):
+        if proc.returncode is None:
+            proc.kill()
+        await asyncio.wait_for(proc.wait(), 3)
+        proc.stdin.close()
+        self.assertEqual(await proc.stderr.read(), b"")
 
-    async def resolve(self, key):
-        args = {"user_context": "opaque"}
-        self.send(id=key, method="tenon.invoke", params=invoke("call", args))
-        frame = await self.read()
-        self.assertEqual(frame["method"], "tenon.call")
+    async def stop(self):
+        self.send(id=self.next_id, method="tenon.shutdown", params={"timeout_ms": 3000})
         self.assertEqual(
-            frame["params"],
-            {
-                "arguments": args,
-                "binding": "ctx",
-                "parent_id": key,
-                "method": "resolve",
-                "timeout_ms": 5000,
-            },
+            await self.read(), {"jsonrpc": "2.0", "id": self.next_id, "result": {}}
         )
-        return frame["id"]
+        self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
+        self.assertEqual(await self.proc.stdout.read(), b"")
 
-    def answer(self, child, slot, args):
+    async def request(self, params, error=None):
+        key = self.next_id
+        self.next_id += 1
+        self.send(id=key, method="tenon.invoke", params=params)
+        reply = await self.read()
+        # 第一个且唯一的输出就是本次应答，不能先向宿主反调任何服务。
+        self.assertNotIn("method", reply)
+        self.assertEqual(reply["id"], key)
+        if error:
+            self.assertEqual(
+                reply["error"],
+                {"code": -32020, "message": "request failed", "data": {"type": error}},
+            )
+            return None
+        return reply["result"]
+
+    def call(self, slot, args, subject="alpha"):
         route = self.calls[slot]
-        self.send(
-            id=child,
-            result={
-                "subject": uid(90),
+        return invoke(
+            "call",
+            {
+                "subject": subject,
                 "input": args,
                 **{k: route[k] for k in ("service", "version", "method")},
             },
         )
 
-    async def test_gate_and_late_replies(self):
-        self.send(
-            id=3,
-            method="tenon.invoke",
-            params=invoke("call", {"user_context": "fake"})
-            | {"caller": {"module": "lab.fake.main", "instance": "one"}},
-        )
+    async def test_only_current_core_and_exported_route(self):
+        valid = self.call("save", create())
+        for bad in (
+            {"version": "1.0"},
+            {"version": "2.1"},
+            {"service": "other.app"},
+            {"caller": {"module": "lab.other.main", "instance": "one"}},
+            {"caller": {"module": "ear.core.main", "instance": None}},
+            {"caller": {"module": "ear.core.main", "instance": " "}},
+            {"caller": {}},
+            {"caller": None},
+        ):
+            with self.subTest(change=bad):
+                await self.request(valid | bad, "permission-denied")
+                await self.request(invoke("describe", {}) | bad, "permission-denied")
+        for bad in (
+            invoke("describe", {"subject": "alpha"}),
+            invoke("resolve", {}),
+            invoke("call", {"user_context": "old"}),
+            invoke("call", []),
+            valid | {"method": "put"},
+        ):
+            await self.request(bad, "invalid-input")
+        args = valid["arguments"]
+        for key in args:
+            await self.request(
+                invoke("call", {k: v for k, v in args.items() if k != key}),
+                "invalid-input",
+            )
+        for change in (
+            {"user_context": "old"},
+            {"user_id": 42},
+            {"service": "ear.app"},
+            {"version": "9.0"},
+            {"method": "internal"},
+            {"method": []},
+            {"subject": ""},
+            {"subject": " "},
+            {"subject": None},
+            {"subject": 2},
+            {"subject": "a\0b"},
+            {"subject": "x" * 129},
+            {"input": create() | {"subject": "beta"}},
+            {"input": []},
+        ):
+            with self.subTest(change=change):
+                await self.request(invoke("call", args | change), "invalid-input")
         self.assertEqual(
-            (await self.read())["error"]["data"]["type"], "permission-denied"
+            await self.request(self.call("load", {"date": DAY})),
+            {"status": 200, "body": {"sheet": None}},
         )
-        self.send(
-            id=4,
-            method="tenon.invoke",
-            params=invoke("call", {"user_context": "fake", "subject": uid(90)}),
-        )
-        self.assertEqual((await self.read())["error"]["data"]["type"], "invalid-input")
-        child = await self.resolve(5)
-        self.send(method="tenon.cancel", params={"id": 5})
-        self.assertEqual((await self.read())["params"], {"id": child})
-        self.answer(child, "save", create())
-        child = await self.resolve(6)
-        self.send(
-            method="tenon.services_changed",
-            params=self.view | {"revision": 2, "bindings": []},
-        )
-        self.assertEqual((await self.read())["params"], {"id": child})
-        self.assertEqual((await self.read())["error"]["data"]["type"], "interrupted")
-        self.send(method="tenon.services_changed", params=self.view | {"revision": 3})
-        self.answer(child, "save", create())
-        self.answer(await self.resolve(7), "load", {"date": DAY})
+        await self.stop()
+
+    async def test_no_callback_same_ids_different_subjects_and_clean_restart(self):
+        draft = create()
+        saved = await self.request(self.call("save", draft))
+        self.assertEqual(saved["status"], 200)
+        self.assertEqual(saved["body"]["items"], draft["items"])
+        self.assertNotIn("subject", saved["body"])
         self.assertEqual(
-            (await self.read())["result"], {"status": 200, "body": {"sheet": None}}
+            (await self.request(self.call("load", {"date": DAY}, "beta")))["body"],
+            {"sheet": None},
         )
-        self.send(id=8, method="tenon.shutdown", params={"timeout_ms": 3000})
-        self.assertEqual((await self.read())["result"], {})
-        self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
+        private = await self.request(self.call("save", draft | {"items": []}, "beta"))
+        self.assertNotEqual(private["body"]["revision"], saved["body"]["revision"])
+        await self.request(self.call("save", draft | {"items": []}), "request-conflict")
+        await self.stop()
+        await self.start()
+        self.assertEqual(await self.request(self.call("save", draft)), saved)
+        for subject, expected in (("alpha", saved), ("beta", private)):
+            loaded = await self.request(self.call("load", {"date": DAY}, subject))
+            self.assertEqual(
+                loaded, {"status": 200, "body": {"sheet": expected["body"]}}
+            )
+        await self.stop()

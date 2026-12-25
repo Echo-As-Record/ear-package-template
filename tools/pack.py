@@ -16,8 +16,11 @@ def pack(output: Path, *, app=False) -> None:
     if root.is_symlink():
         raise ValueError("示例目录不能是符号链接")
     files = APP_FILES if app else FILES
-    service, context = (
-        ("ear.app", "ear.context") if app else ("ear.processor", "ear.task_context")
+    provides = {"ear.app": ["2.0"]} if app else {"ear.processor": ["1.0"]}
+    requires = (
+        []
+        if app
+        else [{"service": "ear.task_context", "version": "2.0", "optional": False}]
     )
     for name in files:
         if not stat.S_ISREG((root / name).lstat().st_mode):
@@ -30,9 +33,9 @@ def pack(output: Path, *, app=False) -> None:
         or module["protocol"] != "1.0"
         or module["command"] != ["./main.py"]
         or "extensions" in module
-        or module["provides"] != {service: ["1.0"]}
-        or module["requires"]
-        != [{"service": context, "version": "2.0", "optional": False}]
+        or module["provides"] != provides
+        or module.get("requires", []) != requires
+        or module.get("allow_additional_requires", False) is not False
     ):
         raise ValueError("请检查模板入口、进程协议和对应角色的服务契约")
     output.mkdir(mode=0o700)

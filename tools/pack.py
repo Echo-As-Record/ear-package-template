@@ -16,11 +16,17 @@ def pack(output: Path) -> None:
             raise ValueError(f"只接受普通文件：{name}")
     manifest = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
     (module,) = manifest["modules"]
-    spec = module["extensions"]["ear"]["processor"]
-    if module["command"] != ["./main.py"] or module["provides"].get(
-        spec["service"]
-    ) != [spec["version"]]:
-        raise ValueError("请同步检查入口、服务名和版本")
+    if (
+        type(manifest["manifest_version"]) is not int
+        or manifest["manifest_version"] != 1
+        or module["protocol"] != "1.0"
+        or module["command"] != ["./main.py"]
+        or "extensions" in module
+        or module["provides"] != {"ear.processor": ["1.0"]}
+        or module["requires"]
+        != [{"service": "ear.task_context", "version": "2.0", "optional": False}]
+    ):
+        raise ValueError("请检查模板入口、进程协议和标准处理器服务契约")
     output.mkdir(mode=0o700)
     for name in FILES:
         shutil.copyfile(ROOT / name, output / name)

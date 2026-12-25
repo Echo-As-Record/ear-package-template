@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import secrets
@@ -11,6 +12,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py"]
@@ -43,16 +45,37 @@ class PackageTest(unittest.TestCase):
             )
             result = subprocess.run([*PACK, package], capture_output=True, check=False)
             self.assertNotEqual(result.returncode, 0)
-            # 作者包没有管理员凭据，不能直接冒充已安装的进程。
-            result = subprocess.run(
-                [package / "main.py"],
-                cwd=tmp,
-                capture_output=True,
-                timeout=3,
-                check=False,
+            doc = tomllib.loads((package / "package.toml").read_text(encoding="utf-8"))
+            (module,) = doc["modules"]
+            self.assertEqual(doc["manifest_version"], 1)
+            self.assertEqual(module["protocol"], "1.0")
+            self.assertNotIn("extensions", module)
+            self.assertEqual(module["provides"], {"ear.processor": ["1.0"]})
+            self.assertEqual(
+                module["requires"],
+                [{"service": "ear.task_context", "version": "2.0", "optional": False}],
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, b"")
+
+
+class BusinessFailureTest(unittest.IsolatedAsyncioTestCase):
+    async def test_calculation_error_is_not_a_rejection_or_zero_results(self):
+        spec = importlib.util.spec_from_file_location("processor", ROOT / "main.py")
+        impl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(impl)
+        impl.process = Mock(side_effect=RuntimeError("private diagnostics"))
+        impl.send = Mock()
+        module = impl.Module()
+        module.binding = "b1"
+        module.request = AsyncMock(side_effect=[source(0), {}])
+        await module.start(2, "test-ticket", "b1")
+        impl.send.assert_called_once_with(id=2, result={"accepted": True})
+        accept, fail = module.request.await_args_list
+        self.assertEqual(accept.args[1]["method"], "accept")
+        self.assertEqual(fail.args[1]["method"], "fail")
+        self.assertEqual(
+            fail.args[1]["arguments"],
+            {"handle": "attempt-1", "reason": "processor-failed"},
+        )
 
 
 class WireTest(unittest.IsolatedAsyncioTestCase):
@@ -67,11 +90,6 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.identity = ".".join(
             [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
         )
-        self.spec = module["extensions"]["ear"]["processor"]
-        self.proof = secrets.token_hex(32)
-        (self.package / "ear-delivery.json").write_text(
-            json.dumps({"proof": self.proof})
-        )
         self.proc = await asyncio.create_subprocess_exec(
             self.package / "main.py",
             cwd=self.temp,
@@ -82,11 +100,12 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup)
         self.view = {
             "service": "ear.task_context",
-            "version": "1.0",
+            "version": "2.0",
             "revision": 1,
             "bindings": [
-                {"id": "wrong", "provider": "other.app.main", "version": "1.0"},
-                {"id": "b1", "provider": "ear.core.main", "version": "1.1"},
+                {"id": "wrong", "provider": "other.app.main", "version": "2.0"},
+                {"id": "old", "provider": "ear.core.main", "version": "1.1"},
+                {"id": "b1", "provider": "ear.core.main", "version": "2.0"},
             ],
         }
         self.send(
@@ -106,8 +125,8 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ready["method"], ready["id"]), ("tenon.ready", 1))
         self.send(id=1, result={})
         self.args = {
-            "service": self.spec["service"],
-            "version": self.spec["version"],
+            "service": "ear.processor",
+            "version": "1.0",
             "method": "start",
             "arguments": {"ticket": "test-ticket"},
             "caller": {"module": "ear.core.main", "instance": "core-1"},
@@ -131,7 +150,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
             self.proc.kill()
         await asyncio.wait_for(self.proc.wait(), 3)
         self.proc.stdin.close()
-        self.assertNotIn(self.proof.encode(), await self.proc.stderr.read())
+        self.assertEqual(await self.proc.stderr.read(), b"")
 
     async def stop(self):
         self.send(
@@ -152,18 +171,16 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(params["arguments"]["handle"], "attempt-1")
         return frame["id"], params
 
-    async def start(self, size):
+    async def start(self, size, **metadata):
         self.send(id=2, method="tenon.invoke", params=self.args)
         key, params = await self.call("accept")
         self.assertEqual(params["parent_id"], 2)
-        self.assertEqual(
-            params["arguments"], {"ticket": "test-ticket", "proof": self.proof}
-        )
-        self.send(id=key, result=source(size))
+        self.assertEqual(params["arguments"], {"ticket": "test-ticket"})
+        self.send(id=key, result=source(size) | metadata)
         ack = await self.read()
         self.assertEqual((ack["id"], ack["result"]), (2, {"accepted": True}))
 
-    async def deliver(self, data):
+    async def deliver(self, data, terminal="complete"):
         await self.start(len(data))
         key, params = await self.call("next")
         self.assertEqual(params["arguments"], {"handle": "attempt-1", "offset": 0})
@@ -184,9 +201,40 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 id=key,
                 result={"endpoint": endpoint, "size": len(data), "key": token.hex()},
             )
-            reply, body = await self.call("complete" if data != b"\xff" else "fail")
-            self.send(id=reply, result={"received": True} if data != b"\xff" else {})
+            reply, body = await self.call(terminal)
+            self.send(id=reply, result={"received": True})
             return body["arguments"]
+
+    async def test_describe_is_strict_and_needs_no_ticket(self):
+        describe = self.args | {"method": "describe", "arguments": {}}
+        self.send(id=2, method="tenon.invoke", params=describe)
+        self.assertEqual(
+            (await self.read())["result"],
+            {
+                "inputs": [
+                    {
+                        "type": "text_note",
+                        "unformatted": True,
+                        "media_types": ["text/plain"],
+                    }
+                ],
+                "outputs": [{"type": "character_count", "evidence": "computed"}],
+                "formats": [],
+            },
+        )
+        for key, invalid in enumerate(
+            (
+                {"arguments": {"ticket": "unexpected"}},
+                {"arguments": []},
+                {"caller": {"module": "other.app.main", "instance": "other"}},
+                {"service": "other.processor"},
+                {"version": "2.0"},
+            ),
+            3,
+        ):
+            self.send(id=key, method="tenon.invoke", params=describe | invalid)
+            self.assertEqual((await self.read())["error"]["code"], -32602)
+        await self.stop()
 
     async def test_unicode_count_and_single_source(self):
         data = "你好，Ear".encode()
@@ -204,26 +252,59 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 "content": "字符数：6",
             },
         )
-        self.assertEqual(
-            self.spec["outputs"], [{"type": row["type"], "evidence": row["evidence"]}]
-        )
         await self.stop()
 
-    async def test_empty_needs_no_window(self):
+    async def test_empty_success_has_receipt_and_no_window(self):
         await self.start(0)
         reply, body = await self.call("complete")
-        self.assertEqual(body["arguments"]["records"][0]["content"], "字符数：0")
+        self.assertEqual(
+            body["arguments"],
+            {
+                "handle": "attempt-1",
+                "size": 0,
+                "sha256": hashlib.sha256(b"").hexdigest(),
+                "records": [],
+            },
+        )
         self.send(id=reply, result={"received": True})
         await self.stop()
 
-    async def test_invalid_utf8(self):
-        self.assertEqual((await self.deliver(b"\xff"))["reason"], "invalid-input")
+    async def test_invalid_utf8_is_rejected_without_echo(self):
+        self.assertEqual(
+            await self.deliver(b"private sample\xff", "reject"),
+            {
+                "handle": "attempt-1",
+                "reason": "invalid-input",
+                "message": "文本不是有效的 UTF-8。",
+            },
+        )
         await self.stop()
 
     async def test_oversize_rejected_before_read(self):
         await self.start(131073)
-        reply, body = await self.call("fail")
-        self.assertEqual(body["arguments"]["reason"], "input-too-large")
+        reply, body = await self.call("reject")
+        self.assertEqual(
+            body["arguments"],
+            {
+                "handle": "attempt-1",
+                "reason": "input-too-large",
+                "message": "文本超过 128 KiB 上限。",
+            },
+        )
+        self.send(id=reply, result={})
+        await self.stop()
+
+    async def test_unsupported_metadata_rejected_before_read(self):
+        await self.start(10, format="other.note.v1")
+        reply, body = await self.call("reject")
+        self.assertEqual(
+            body["arguments"],
+            {
+                "handle": "attempt-1",
+                "reason": "invalid-input",
+                "message": "仅支持无格式的纯文本笔记。",
+            },
+        )
         self.send(id=reply, result={})
         await self.stop()
 

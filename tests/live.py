@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -17,7 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-API = "/api/dev0-1"
+API = "/api/dev0-2"
+GRANTS = API + "/users/me/module-grants"
 CORE = "ear.core.main"
 
 
@@ -58,7 +60,7 @@ def database(root):
         "-c",
         "unix_socket_directories=/var/run/postgresql,/test",
         "-c",
-        "cluster_name=template_test",
+        "cluster_name=ear_integration",
     )
     try:
 
@@ -91,7 +93,7 @@ def database(root):
                 check=False,
                 timeout=5,
             )
-            return probe.returncode == 0 and probe.stdout.strip() == "template_test"
+            return probe.returncode == 0 and probe.stdout.strip() == "ear_integration"
 
         until(ready, timeout=45)
         yield f"dbname=package_test host={folder} port=5432 user=postgres"
@@ -118,9 +120,9 @@ class Client:
             data = reply.read()
             if reply.status != status:
                 raise RuntimeError(
-                    f"{method} {path}: HTTP {reply.status}，预期 {status}"
+                    f"{method} {path.partition('?')[0]}: HTTP {reply.status}，预期 {status}"
                 )
-            return json.loads(data)
+            return None if status == 204 else json.loads(data)
         finally:
             conn.close()
 
@@ -179,21 +181,9 @@ def exercise(client, identity):
             (
                 m
                 for m in client.request("GET", API + "/modules")["modules"]
-                if m["id"] == identity and m["availability"] == "available"
+                if m["id"] == identity
             ),
             None,
-        )
-
-    def enable(on):
-        module = until(entry)
-        change = {
-            "base_policy_revision": module["policy_revision"],
-            "enabled": on,
-            "granted_permissions": [],
-            "granted_scope_ids": [],
-        }
-        return client.request(
-            "PUT", f"{API}/modules/{module['installation_id']}/access", change
         )
 
     def task(raw):
@@ -205,16 +195,26 @@ def exercise(client, identity):
         current = task(raw)
         return (
             current
-            if current and current["status"] in {"succeeded", "failed", "cancelled"}
+            if current
+            and current["status"] in {"succeeded", "failed", "cancelled", "rejected"}
             else None
         )
 
     def results(c, batch):
         return c.request("GET", API + "/records?processing_id=" + batch)["items"]
 
-    assert not until(entry)["enabled"]
+    module = until(entry)
+    assert (
+        module["granted_inputs"] == [] and client.request("GET", GRANTS)["grants"] == []
+    )
     before = client.upload(b"before")
-    assert task(before) is None and enable(True)["enabled"]
+    assert task(before) is None
+    approved = client.request(
+        "PUT",
+        f"{API}/modules/{identity}/access",
+        {"base_policy_revision": module["policy_revision"], "confirm_inputs": True},
+    )
+    assert approved["granted_inputs"]
     assert task(before) is None and task(client.upload(b"other", kind="other")) is None
     raw = client.upload("你好，Ear".encode())
     job = until(lambda: done(raw))
@@ -229,29 +229,54 @@ def exercise(client, identity):
     print(f"{identity} → {row['content']}，同 ID 重传未产生第二条记录。", flush=True)
     other = Client(client.port)
     other.login("beta")
+    assert other.request("GET", GRANTS)["grants"] == []
     assert results(other, job["id"]) == []
     other.request("GET", API + "/processing/" + job["id"], status=404)
+    empty = client.upload(b"")
+    zero = until(lambda: done(empty))
+    assert zero["status"] == "succeeded" and zero["result_count"] == 0
+    assert results(client, zero["id"]) == []
     for data, reason in (
         (b"\xff", "invalid-input"),
         (b"a" * 131073, "input-too-large"),
     ):
         bad = client.upload(data)
-        failed = until(lambda raw_id=bad: done(raw_id))
-        assert failed["failure"] == reason and results(client, failed["id"]) == []
-    assert not enable(False)["enabled"]
+        rejected = until(lambda raw_id=bad: done(raw_id))
+        assert rejected["status"] == "rejected" and rejected["attempts"] == 1
+        assert rejected["failure"] is None and rejected["result_count"] is None
+        assert (
+            rejected["rejection"]["reason"] == reason
+            and rejected["rejection"]["message"].strip()
+        )
+        assert results(client, rejected["id"]) == []
+        other.request("GET", API + "/processing/" + rejected["id"], status=404)
+    # 撤销使用本人授权列表的修订，不能复用在线模块的表单修订。
+    (grant,) = client.request("GET", GRANTS)["grants"]
+    assert (
+        grant["id"] == identity
+        and grant["granted_inputs"] == approved["granted_inputs"]
+    )
+    client.request(
+        "DELETE",
+        f"{GRANTS}/{identity}?base_policy_revision={grant['policy_revision']}",
+        status=204,
+    )
+    assert (
+        client.request("GET", GRANTS)["grants"] == []
+        and entry()["granted_inputs"] == []
+    )
     assert task(client.upload(b"off")) is None and results(client, job["id"]) == [row]
-    print("默认停用、不补扫、输入筛选、错误不发布、账号隔离和停用后历史回读通过。")
+    print("默认停用、不补扫、输入筛选、零条成功、打回、账号隔离和撤权后历史回读通过。")
 
 
 def check(root, args, dsn):
-    source, approved, runtime = root / "source", root / "approved", root / "runtime"
+    source, platform, runtime = root / "source", root / "platform", root / "runtime"
     run(sys.executable, "-ISB", ROOT / "tools/pack.py", source)
     doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
     (module,) = doc["modules"]
     identity = ".".join(
         [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
     )
-    service = module["extensions"]["ear"]["processor"]["service"]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -261,35 +286,35 @@ def check(root, args, dsn):
     )
     cfg.chmod(0o600)
 
-    def ear(script, *params):
-        return run(args.ear_python, "-EBs", script, *params, cwd=args.ear)
-
+    instance = run(
+        args.ear_python,
+        "-EBs",
+        "-m",
+        "tests.integration.standard_core",
+        "--config",
+        cfg,
+        "--output",
+        platform,
+        cwd=args.ear,
+    )
+    assert str(uuid.UUID(instance)) == instance
     tenon = [args.tenon, "--root", runtime]
 
     def manage(*params):
-        run(*tenon, *params)
+        return run(*tenon, *params)
 
-    instance = ear("main.py", "--config", cfg, "--init").split("：")[-1]
-    ear("tenon_packages.py", root / "platform")
-    manage("inspect", source)
-    ear("app_deploy.py", "stage-processor", source, approved)
-    assert {f.name for f in approved.iterdir()} == {
-        "main.py",
-        "package.toml",
-        "ear-delivery.json",
-    }
-    manage("install", root / "platform/core", "--approve")
-    manage("install", approved, "--approve")
-    ear("app_deploy.py", "register-processor", approved, "--config", cfg, "--approve")
-    deps = root / "additional.toml"
-    deps.write_text(ear("app_deploy.py", "requirements", "--config", cfg) + "\n")
+    for package in (platform / "core", source):
+        inspection = manage("inspect", package)
+        (fingerprint,) = re.findall(
+            r"^fingerprint=(sha256-v1:[0-9a-f]{64})$", inspection, re.MULTILINE
+        )
+        manage("install", package, "--approve", "--expected-fingerprint", fingerprint)
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )
-    manage("set-requires", CORE, deps)
     for provider, consumer, svc in [
         (CORE, identity, "ear.task_context"),
-        (identity, CORE, service),
+        (identity, CORE, "ear.processor"),
     ]:
         manage("grant", provider, "provide", svc)
         manage("grant", consumer, "consume", svc)

@@ -1,35 +1,22 @@
 manifest_version = 1
 
-# 交付时换成自己的 namespace 和包名。包版本与模块版本是两个独立的 SemVer。
 [package]
 namespace = "example"
 id = "text_count"
-version = "0.1.0"
+version = "0.2.0"
 
 [[modules]]
 id = "main"
 name = "文本字符统计"
-version = "0.1.0"
+version = "0.2.0"
 protocol = "1.0"
 command = ["./main.py"]
 
-# 给 Core 调用的服务。改名时同步修改下面 processor.service。
+# 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
 [modules.provides]
-"example.count" = ["1.0"]
+"ear.processor" = ["1.0"]
 
 [[modules.requires]]
 service = "ear.task_context"
-version = "1.0"
+version = "2.0"
 optional = false
-
-[modules.extensions.ear]
-version = 1
-role = "processor"
-
-[modules.extensions.ear.processor]
-service = "example.count"
-version = "1.0"
-task_protocol = "1.0"
-# 同组条件同时成立。只有 format=null 才是 unformatted。
-inputs = [{ type = "text_note", unformatted = true, media_types = ["text/plain"] }]
-outputs = [{ type = "character_count", evidence = "computed" }]

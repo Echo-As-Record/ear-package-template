@@ -31,12 +31,13 @@ def source(size):
 
 
 class PackageTest(unittest.TestCase):
-    def test_only_two_files_and_no_overwrite(self):
+    def test_runtime_files_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp) / "新目录"
             subprocess.run([*PACK, package], check=True, stdout=subprocess.DEVNULL)
             self.assertEqual(
-                {p.name for p in package.iterdir()}, {"main.py", "package.toml"}
+                {p.name for p in package.iterdir()},
+                {"main.py", "processor.py", "package.toml"},
             )
             self.assertTrue(os.access(package / "main.py", os.X_OK))
             self.assertEqual(
@@ -58,7 +59,7 @@ class PackageTest(unittest.TestCase):
 
 class BusinessFailureTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("processor", ROOT / "main.py")
+        spec = importlib.util.spec_from_file_location("text_count_main", ROOT / "main.py")
         impl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(impl)
         self.impl = impl

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = {
-    "text_count": (ROOT, ("main.py",), "ear.processor", "ear.task_context"),
+    "text_count": (ROOT, ("main.py", "processor.py"), "ear.processor", "ear.task_context"),
     "daylist": (ROOT / "app", ("main.py", "page.json", "daylist.py"), "ear.app", None),
     "record_count": (
         ROOT / "stats",

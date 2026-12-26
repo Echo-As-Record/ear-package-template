@@ -10,6 +10,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from processor import DESCRIPTION, Rejected, check_input, process
+
 PACKAGE_ROOT = ROOT if (ROOT / "package.toml").is_file() else ROOT.parent
 MANIFEST = tomllib.loads((PACKAGE_ROOT / "package.toml").read_text(encoding="utf-8"))
 PACKAGE = MANIFEST["package"]
@@ -18,31 +21,6 @@ ENTRY = "./" + Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
 CORE, CONTEXT = "ear.core.main", "ear.task_context"
 FRAME_LIMIT = 1024 * 1024
-
-# 从这里改业务。describe 不携带模块身份、票据或用户信息。
-MAX_INPUT = 128 * 1024  # 示例业务限额，非传输层分块大小。
-DESCRIPTION = {
-    "inputs": [
-        {"type": "text_note", "unformatted": True, "media_types": ["text/plain"]}
-    ],
-    "outputs": [{"type": "character_count", "evidence": "computed"}],
-    "formats": [],
-}
-
-
-def process(data: bytes, source: dict) -> list[dict]:
-    text = data.decode("utf-8")
-    if not text:
-        return []  # 正常处理但没有产出；仍须随 complete 提交完整输入回执。
-    return [
-        {
-            "type": "character_count",
-            "evidence": "computed",
-            "started_at": source["started_at"],
-            "ended_at": source["ended_at"],
-            "content": f"字符数：{len(text)}",
-        }
-    ]
 
 
 class Interrupted(Exception):
@@ -189,18 +167,14 @@ class Module:
             auth = {"handle": handle}
             size = source["file_size_bytes"]
 
-            async def reject(reason, message):
+            async def reject(exc):
+                reason, message = exc.args
                 await call("reject", auth | {"reason": reason, "message": message})
 
-            if (
-                source["type"] != "text_note"
-                or source["format"] is not None
-                or source["media_type"] != "text/plain"
-            ):
-                await reject("invalid-input", "仅支持无格式的纯文本笔记。")
-                return
-            if size > MAX_INPUT:
-                await reject("input-too-large", "文本超过 128 KiB 上限。")
+            try:
+                check_input(source)
+            except Rejected as exc:
+                await reject(exc)
                 return
             data = b""
             if size:
@@ -208,11 +182,11 @@ class Module:
                 data = await read_source(channel, size)
             try:
                 records = process(data, source)
-            except UnicodeDecodeError:
-                await reject("invalid-input", "文本不是有效的 UTF-8。")
+            except Rejected as exc:
+                await reject(exc)
                 return
             except Exception:  # noqa: BLE001
-                # 业务函数可替换，异常不出模块。通信结果未知时不补发另一种终态。
+                # 通信结果未知时不能补发终态，因此仅捕获业务计算中的异常。
                 await call("fail", auth | {"reason": "processor-failed"})
                 return
             if len(records) > 4096:

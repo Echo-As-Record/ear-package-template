@@ -1,4 +1,3 @@
-#!/usr/bin/env -S python3 -ISB
 """标准库 App 入口。仅处理短调用；应用业务见 daylist.py。"""
 
 import json
@@ -166,8 +165,8 @@ def main():
     root = ROOT.parents[1]
     manifest = tomllib.loads((root / "package.toml").read_text(encoding="utf-8"))
     package = manifest["package"]
-    entry = "./" + Path(__file__).resolve().relative_to(root).as_posix()
-    (module,) = (m for m in manifest["modules"] if m["command"] == [entry])
+    entry = Path(__file__).resolve().relative_to(root).as_posix()
+    (module,) = (m for m in manifest["modules"] if m["command"] == ["./launch", entry])
     name = f"{package['namespace']}.{package['id']}.{module['id']}"
     init = read()
     params = init["params"]

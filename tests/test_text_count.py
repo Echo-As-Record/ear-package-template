@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import secrets
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -14,7 +13,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py"]
 
 
 def source(size):
@@ -108,12 +106,8 @@ class BusinessFailureTest(unittest.IsolatedAsyncioTestCase):
 
 class WireTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.package = self.temp / "out"
-        await asyncio.to_thread(
-            subprocess.run, [*PACK, self.package], check=True, stdout=subprocess.DEVNULL
-        )
-        doc = tomllib.loads((self.package / "package.toml").read_text(encoding="utf-8"))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
         module = next(m for m in doc["modules"] if m["id"] == "text_count")
         self.assertEqual(module["provides"], {"ear.processor": ["2.0"]})
         self.assertEqual(
@@ -123,9 +117,14 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.identity = ".".join(
             [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
         )
+        cache = root / "cache"
+        cache.mkdir()
         self.proc = await asyncio.create_subprocess_exec(
-            self.package / module["command"][0],
-            cwd=self.temp,
+            sys.executable,
+            "-ISB",
+            ROOT / module["command"][1],
+            cwd=ROOT,
+            env={"TENON_MODULE_CACHE": str(cache)},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.PIPE,

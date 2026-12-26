@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -62,15 +61,7 @@ def view(service, revision=1, binding="core-binding"):
 class StatsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.out = root / "out"
-        await asyncio.to_thread(
-            subprocess.run,
-            [sys.executable, "-ISB", ROOT / "tools/pack.py", self.out],
-            capture_output=True,
-            check=True,
-            timeout=5,
-        )
-        doc = tomllib.loads((self.out / "package.toml").read_text(encoding="utf-8"))
+        doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
         module = next(m for m in doc["modules"] if m["id"] == "record_count")
         identity = ".".join(
             (doc["package"]["namespace"], doc["package"]["id"], module["id"])
@@ -80,11 +71,16 @@ class StatsTest(unittest.IsolatedAsyncioTestCase):
             [{"service": "ear.context", "version": "3.0", "optional": False}],
         )
         self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
-        self.data = self.out.parent / module["id"]
+        self.data = root / "private"
         self.data.mkdir()
+        cache = root / "cache"
+        cache.mkdir()
         self.proc = await asyncio.create_subprocess_exec(
-            self.out / module["command"][0],
-            cwd=self.data,
+            sys.executable,
+            "-ISB",
+            ROOT / module["command"][1],
+            cwd=ROOT,
+            env={"TENON_MODULE_CACHE": str(cache)},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

@@ -1,5 +1,4 @@
-#!/usr/bin/env -S python3 -ISB
-"""文本处理器的单槽短任务入口：Python 3.11+ 标准库，不导入 Ear 或 Tenon SDK。"""
+"""文本处理器的单槽短任务入口：仅用 Python 标准库，不导入 Ear 或 Tenon SDK。"""
 
 import asyncio
 import hashlib
@@ -16,8 +15,8 @@ from processor import DESCRIPTION, Rejected, check_input, process
 PACKAGE_ROOT = ROOT.parents[1]
 MANIFEST = tomllib.loads((PACKAGE_ROOT / "package.toml").read_text(encoding="utf-8"))
 PACKAGE = MANIFEST["package"]
-ENTRY = "./" + Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
-(MODULE,) = (m for m in MANIFEST["modules"] if m["command"] == [ENTRY])
+ENTRY = Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
+(MODULE,) = (m for m in MANIFEST["modules"] if m["command"] == ["./launch", ENTRY])
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
 CORE, CONTEXT = "ear.core.main", "ear.task_context"
 FRAME_LIMIT = 1024 * 1024

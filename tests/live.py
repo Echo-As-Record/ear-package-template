@@ -636,10 +636,41 @@ def exercise_stats(client, identity, processor=None):
     print(f"{identity}：分页、跨日、双设备设置、账号隔离和两级撤权通过。", flush=True)
 
 
+def prewarm(runtime, prefix, identities, package):
+    # 本次验收使用空实例，只有一个已安装版本。检查交付内容，不从工作树执行。
+    (installed,) = (p for p in (runtime / "packages" / prefix).iterdir() if p.is_dir())
+    expected = {Path("package.toml")}
+    for name in package["files"]:
+        source = ROOT / name
+        if source.is_dir():
+            expected.update(
+                p.relative_to(ROOT) for p in source.rglob("*") if p.is_file()
+            )
+        else:
+            expected.add(Path(name))
+    actual = {p.relative_to(installed) for p in installed.rglob("*") if p.is_file()}
+    assert actual == expected, actual ^ expected
+    for path in expected:
+        assert (installed / path).read_bytes() == (ROOT / path).read_bytes(), path
+
+    # 避免三个冷缓存并发下载。和宿主一样，不透传测试进程的环境变量。
+    for identity in identities:
+        cache = runtime / "cache" / identity
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        output = subprocess.check_output(
+            ["./launch", "--prewarm"],
+            cwd=installed,
+            env={"TENON_MODULE_CACHE": str(cache)},
+            stdin=subprocess.DEVNULL,
+            timeout=300,
+        )
+        assert not output, "预热不得占用协议 stdout"
+        assert any(cache.iterdir()), identity
+
+
 def check(root, args, dsn):
-    source, platform, runtime = root / "source", root / "platform", root / "runtime"
-    run(sys.executable, "-ISB", ROOT / "tools/pack.py", source)
-    doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
+    platform, runtime = root / "platform", root / "runtime"
+    doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
     package = doc["package"]
     prefix = f"{package['namespace']}.{package['id']}"
     identities = {m["id"]: f"{prefix}.{m['id']}" for m in doc["modules"]}
@@ -669,12 +700,14 @@ def check(root, args, dsn):
     def manage(*params):
         return run(*tenon, *params)
 
-    for package in (platform / "core", source):
-        inspection = manage("inspect", package)
+    # 旧版 Core 仍使用它自己的测试装配器；模板直接交给 Tenon 选择源码。
+    for source in (platform / "core", ROOT):
+        inspection = manage("inspect", source)
         (fingerprint,) = re.findall(
             r"^fingerprint=(sha256-v1:[0-9a-f]{64})$", inspection, re.MULTILINE
         )
-        manage("install", package, "--approve", "--expected-fingerprint", fingerprint)
+        manage("install", source, "--approve", "--expected-fingerprint", fingerprint)
+    prewarm(runtime, prefix, identities.values(), package)
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )

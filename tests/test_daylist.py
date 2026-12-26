@@ -1,10 +1,9 @@
-"""随手清单的离线契约、私有存储与成品进程。不需要安装 SDK、Tenon 或 Core。"""
+"""随手清单的离线契约、私有存储与入口进程。不需要安装 SDK、Tenon 或 Core。"""
 
 import asyncio
 import importlib.util
 import json
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -13,7 +12,6 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py"]
 spec = importlib.util.spec_from_file_location(
     "daylist_main", ROOT / "modules/daylist/main.py"
 )
@@ -143,13 +141,7 @@ def invoke(method, args):
 class AppWire(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        out = root / "out"
-        self.data = root / "private"
-        self.data.mkdir()
-        await asyncio.to_thread(
-            subprocess.run, [*PACK, out], check=True, capture_output=True
-        )
-        doc = tomllib.loads((out / "package.toml").read_text(encoding="utf-8"))
+        doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
         module = next(m for m in doc["modules"] if m["id"] == "daylist")
         self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
         self.assertNotIn("requires", module)
@@ -160,13 +152,20 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
             ),
             "version": module["version"],
         }
-        self.entry = out / module["command"][0]
+        self.data = root / "private"
+        self.data.mkdir()
+        self.cache = root / "cache"
+        self.cache.mkdir()
+        self.entry = ROOT / module["command"][1]
         await self.start()
 
     async def start(self):
         self.proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-ISB",
             self.entry,
-            cwd=self.data.parent,
+            cwd=ROOT,
+            env={"TENON_MODULE_CACHE": str(self.cache)},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

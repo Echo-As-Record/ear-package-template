@@ -17,15 +17,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Test modules and package contents
-        run: python3 -ISB -m unittest discover -s tests -v
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Prepare the pinned test interpreter
+        run: uv python install 3.14.8
+      - name: Check lock, source selection and module processes offline
+        env:
+          UV_OFFLINE: '1'
+          UV_PYTHON_DOWNLOADS: never
+        run: |
+          set -euo pipefail
+          uv lock --check
+          "$(uv python find 3.14.8)" -ISB -m unittest discover -s tests -v
+          test ! -e .venv
 
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
   live:
     needs: offline
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'Echo-As-Record/ear-package-template' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35 # 为三个模块各预留最多五分钟串行预热。
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -43,8 +56,8 @@ jobs:
             git -C "$RUNNER_TEMP/$1" checkout -q --detach FETCH_HEAD
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
-          checkout_at tenon-host f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
-          checkout_at Echo-As-Record 2932cb316a3a4157d30d8066cd13e9b9d059af41
+          checkout_at tenon-host 8fb1d2f17869e613205c12a8c707b6475344ebfb
+          checkout_at Echo-As-Record e6d5c953f84d68f9ac3b7cc023b9e11ca088ce9b
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
           docker pull postgres:17-alpine

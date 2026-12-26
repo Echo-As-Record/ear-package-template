@@ -4,13 +4,31 @@ manifest_version = 1
 namespace = "example"
 id = "samples"
 version = "0.2.0"
+# 根 package.toml 自动交付。目录递归包含；模块只列出实际使用的文件。
+files = [
+    "launch",
+    "vendor/",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "LICENSE",
+    "modules/text_count/main.py",
+    "modules/text_count/processor.py",
+    "modules/daylist/main.py",
+    "modules/daylist/daylist.py",
+    "modules/daylist/page.json",
+    "modules/record_count/main.py",
+    "modules/record_count/counts.py",
+    "modules/record_count/page.json",
+]
 
 [[modules]]
 id = "text_count"
 name = "文本字符统计"
 version = "0.3.0"
 protocol = "1.0"
-command = ["./modules/text_count/main.py"]
+command = ["./launch", "modules/text_count/main.py"]
+startup_timeout_ms = 300000
 
 # 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
 [modules.provides]
@@ -27,7 +45,8 @@ name = "随手清单"
 description = "按日期写下几件事，调整顺序，在另一台设备继续编辑。"
 version = "0.2.0"
 protocol = "1.0"
-command = ["./modules/daylist/main.py"]
+command = ["./launch", "modules/daylist/main.py"]
+startup_timeout_ms = 300000
 
 [modules.provides]
 "ear.app" = ["2.0"]
@@ -38,7 +57,8 @@ name = "每日记录统计"
 description = "按记录开始时间（UTC）统计当天条数，可按类型列出。"
 version = "0.1.0"
 protocol = "1.0"
-command = ["./modules/record_count/main.py"]
+command = ["./launch", "modules/record_count/main.py"]
+startup_timeout_ms = 300000
 
 [modules.provides]
 "ear.app" = ["2.0"]

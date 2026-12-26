@@ -1,4 +1,3 @@
-#!/usr/bin/env -S python3 -ISB
 """无 SDK 的只读统计应用。每个业务请求至多有一页在途；换绑或撤权不补交结果。"""
 
 import asyncio
@@ -240,8 +239,10 @@ class App:
         root = ROOT.parents[1]
         manifest = tomllib.loads((root / "package.toml").read_text(encoding="utf-8"))
         package = manifest["package"]
-        entry = "./" + Path(__file__).resolve().relative_to(root).as_posix()
-        (module,) = (m for m in manifest["modules"] if m["command"] == [entry])
+        entry = Path(__file__).resolve().relative_to(root).as_posix()
+        (module,) = (
+            m for m in manifest["modules"] if m["command"] == ["./launch", entry]
+        )
         name = f"{package['namespace']}.{package['id']}.{module['id']}"
         init = await read(reader)
         params, incoming = init["params"], init["id"]

@@ -6,7 +6,7 @@
 
 ## 审阅并安装一个包
 
-在仓库根任选[一个装配命令](../README.md)，输出目录必须不存在。可先用 [Core 工具检查成品](testing.md#用-core-检查成品)。不要直接安装仓库根目录。
+在仓库根执行 `python3 -ISB tools/pack.py dist`，输出目录必须不存在。可先用 [Core 工具检查成品](testing.md#用-core-检查成品)。不要直接安装仓库根目录。
 
 ```sh
 tenon --root "${TEST_ROOT:?}" inspect "$PWD/dist"
@@ -22,10 +22,10 @@ host install "$PWD/dist" --approve --expected-fingerprint "${FINGERPRINT:?}"
 
 ## 按角色授予服务许可
 
-每条调用链都要给提供方和消费方分别授权。下例只安装了[每日记录统计](stats.md)：
+每条调用链都要给提供方和消费方分别授权。下例安装整个包后，只启用[每日记录统计](stats.md)：
 
 ```sh
-module=example.record_count.main
+module=example.samples.record_count
 host grant "$module" provide ear.app
 host grant ear.core.main consume ear.app
 host grant ear.core.main provide ear.context
@@ -35,15 +35,15 @@ host enable "$module"
 host run
 ```
 
-其他装配方式按下表替换，不为应用补授未使用的服务。改名时只替换模块 ID，保留服务名。
+启用其他模块时按下表替换，不为应用补授未使用的服务。改名时只替换模块 ID，保留服务名。
 
 | 模块 | 模块提供、Core 消费 | Core 提供、模块消费 |
 |---|---|---|
-| `example.daylist.main` | `ear.app` | 无，不执行上例后两条 `grant` |
-| `example.record_count.main` | `ear.app` | `ear.context` |
-| `example.text_count.main` | `ear.processor` | `ear.task_context` |
+| `example.samples.daylist` | `ear.app` | 无，不执行上例后两条 `grant` |
+| `example.samples.record_count` | `ear.app` | `ear.context` |
+| `example.samples.text_count` | `ear.processor` | `ear.task_context` |
 
-[组合包](package.md#一个包放三个模块)只安装一次。将模块名换成 `example.samples.daylist`、`example.samples.record_count`、`example.samples.text_count`，各自按上表授权并启用；相同的 Core 许可只授一次，全部准备好后再 `host run`。
+[软件包](package.md)只安装一次。若要启用多个模块，在 `host run` 前分别授权并启用，相同的 Core 服务许可只授一次。
 
 ## 由用户确认
 

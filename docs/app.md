@@ -1,26 +1,26 @@
 # 用随手清单开发第一个 Ear App
 
-[回到首页](../README.md) · [页面](../app/page.json) · [业务与存储](../app/daylist.py) · [宿主入口](../app/main.py) · [清单](../app/package.toml)
+[回到首页](../README.md) · [页面](../modules/daylist/page.json) · [业务与存储](../modules/daylist/daylist.py) · [宿主入口](../modules/daylist/main.py) · [清单](../package.toml)
 
 一人一天一张清单。选日期 → 添加两件事 → 调整顺序 → 保存 → 另一台设备读回。清单只属于应用，没有写入 Ear 的公共记录，不读取录音，不联网，不需要模型。若需要读取本人的公共记录或声明个人设置，请看[每日记录统计](stats.md)。
 
 ## 从哪里开始改
 
-按[首页的离线步骤](../README.md#五分钟上手)运行演示和测试。清单应用用 `python3 -ISB tools/pack.py --app dist` 单独装配。默认不传 `--app` 时装配的是另一个独立的处理器。
+按[首页的步骤](../README.md#测试与打包)测试并装配整个软件包。只需随手清单时，可以只启用这个模块。
 
 | 希望改什么 | 改哪里 |
 |---|---|
-| 包身份、名称、版本 | [应用清单](../app/package.toml)；替换 `example.daylist.main`，保留 `ear.app` 2.0 |
-| 标题、字段标签、动作文案 | [页面](../app/page.json)；试把“随手清单”改成“练习计划”，“事项”改成“练习内容” |
-| 条目结构、校验与保存逻辑 | [业务模块](../app/daylist.py) 的 `validate_items`、`execute`，同步修改页面中的读写绑定、既有数据迁移和测试 |
-| 业务服务或方法名 | 统一修改 `calls` 中的业务服务和方法；[入口](../app/main.py) 从中生成导出表，按槽位分发，不靠应用名猜测 |
+| 包身份、名称、版本 | [应用清单](../package.toml)；替换 `example.samples.daylist`，保留 `ear.app` 2.0 |
+| 标题、字段标签、动作文案 | [页面](../modules/daylist/page.json)；试把“随手清单”改成“练习计划”，“事项”改成“练习内容” |
+| 条目结构、校验与保存逻辑 | [业务模块](../modules/daylist/daylist.py) 的 `validate_items`、`execute`，同步修改页面中的读写绑定、既有数据迁移和测试 |
+| 业务服务或方法名 | 统一修改 `calls` 中的业务服务和方法；[入口](../modules/daylist/main.py) 从中生成导出表，按槽位分发，不靠应用名猜测 |
 | 进程实现或语言 | 保留单向调用契约，更新 `command`、[打包白名单](../tools/pack.py)与测试；Python 和这种目录结构都不是协议要求 |
 
 建议先用新身份试改文案，再改数据结构。身份相同不等于能随意改变已存字段；变更结构时必须规划本应用的数据库迁移，不能把读不懂的数据当作空白新稿。
 
 ## 应用与宿主如何分工
 
-[Server 的应用指南](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/docs/development/apps.md)和 [HTTP 契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/API-Standard.md#功能模块与应用)是接口依据。本例使用已实现的 `dated_list`，不依赖 WebView、客户端插件或动态脚本。
+[Server 的应用指南](https://github.com/Echo-As-Record/Echo-As-Record/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/docs/development/apps.md)和 [HTTP 契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/API-Standard.md#功能模块与应用)是接口依据。本例使用已实现的 `dated_list`，不依赖 WebView、客户端插件或动态脚本。
 
 随手清单 0.2.0 只提供 `ear.app` 2.0，不依赖其他服务。宿主完成初始化后，Core 调用 `describe({})` 取得页面、导出表和空的权限及外发范围。客户端根据 `requires` 判断能否渲染页面，按 `calls` 组装 `POST /api/dev0-2/app-calls`。
 
@@ -73,4 +73,4 @@ SQLite 位于 Tenon 提供的私有 `data` 目录，不是程序目录。每个�
 
 ## 核对跨端行为
 
-按[自动化验收](testing.md#本机临时实例)运行 `tests/live.py --app`，或按[交付手册](delivery.md)安装独立测试包。两端用同一测试账号打开相同修订：A 调整顺序并保存，B 用旧修订保存应收到冲突并保留草稿。B 撤权后 A 应锁定旧页面；重新启用可读回之前保存的版本。两个合成 HTTP 会话不代替 Desktop、Phone 真机确认。
+按[自动化验收](testing.md#本机临时实例)运行 `tests/live.py`，或按[交付手册](delivery.md)在隔离实例中安装软件包。两端用同一测试账号打开相同修订：A 调整顺序并保存，B 用旧修订保存应收到冲突并保留草稿。B 撤权后 A 应锁定旧页面；重新启用可读回之前保存的版本。两个合成 HTTP 会话不代替 Desktop、Phone 真机确认。

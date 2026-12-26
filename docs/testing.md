@@ -10,9 +10,10 @@
 python3 -ISB -m unittest discover -s tests -v
 ```
 
-- [处理器](../tests/test_package.py)：直接交接、旧票据拒绝、一次性字节流、逐条回执、零条完成、打回、失败和中断。
-- [清单](../tests/test_app.py)：无回调、账号分区、并发修订语义、SQLite 事务、重启重放。
-- [统计与组合包](../tests/test_stats.py)：多页查询、父请求关联、交错请求各自的设置快照、撤权或坏页不返回部分结果、取消与换绑；逐一启动组合包内的三个入口。
+- [软件包](../tests/test_package.py)：清单、成品文件、入口权限和拒绝覆盖。
+- [处理器](../tests/test_text_count.py)：直接交接、旧票据拒绝、一次性字节流、逐条回执、零条完成、打回、失败和中断。
+- [清单](../tests/test_daylist.py)：无回调、账号分区、并发修订语义、SQLite 事务、重启重放。
+- [统计](../tests/test_record_count.py)：多页查询、父请求关联、交错请求各自的设置快照、撤权或坏页不返回部分结果、取消与换绑。
 
 ## 用 Core 检查成品
 
@@ -20,10 +21,10 @@ python3 -ISB -m unittest discover -s tests -v
 
 ```sh
 uv run --locked python -m tools.ear_check package "$DIR" --tenon "$TENON"
-uv run --locked python -m tools.ear_check app "$DIR" --tenon "$TENON" --approve "$FINGERPRINT"
+uv run --locked python -m tools.ear_check app "$DIR" --module example.samples.daylist --tenon "$TENON" --approve "$FINGERPRINT"
 ```
 
-组合包用 `--module` 指定完整模块 ID；统计应用的受控读取测试另加 `--allow-records`。处理器用 `processor` 子命令，不指定样本时只检查准入；要跑文本计数可加 `--input /path/to/synthetic.txt --type text_note --media-type text/plain`。具体参数及安全边界以 [Server 同版工具说明](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/docs/development/tenon.md#模块作者验收)为准。
+动态检查用 `--module` 指定完整模块 ID；检查 `example.samples.record_count` 的受控读取时另加 `--allow-records`。检查 `example.samples.text_count` 时用 `processor` 子命令，不指定样本时只检查准入；要跑文本计数可加 `--input /path/to/synthetic.txt --type text_note --media-type text/plain`。具体参数及安全边界以 [Server 同版工具说明](https://github.com/Echo-As-Record/Echo-As-Record/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/docs/development/tenon.md#模块作者验收)为准。
 
 ## 本机临时实例
 
@@ -35,21 +36,15 @@ set -eu
 cargo build --release --locked --manifest-path "$HOST/Cargo.toml"
 uv sync --project "$EAR" --locked --no-dev --python 3.14
 docker pull postgres:17-alpine
-live() {
-  "$EAR/.venv/bin/python" -ISB tests/live.py "$@" --ear "$EAR" \
-    --ear-python "$EAR/.venv/bin/python" --tenon "$HOST/target/release/tenon"
-}
-live --bundle
+"$EAR/.venv/bin/python" -ISB tests/live.py --ear "$EAR" \
+  --ear-python "$EAR/.venv/bin/python" --tenon "$HOST/target/release/tenon"
 ```
 
-[联调脚本](../tests/live.py)只接收可信源码及工具路径。每轮创建无网络 PostgreSQL、私有 Unix 套接字、临时 Core 和 Tenon 运行根，按检查所得指纹安装当次合成包。核对回环 `/info` 的实例身份、模式和协议后才注册合成账号，退出时自动清理。可单独验收：
+[联调脚本](../tests/live.py)只接收可信源码及工具路径。每轮创建无网络 PostgreSQL、私有 Unix 套接字、临时 Core 和 Tenon 运行根，按检查所得指纹安装当次合成包。核对回环 `/info` 的实例身份、模式和协议后才注册合成账号，退出时自动清理。一次安装，同时运行三个模块，分别启用和授权：
 
-| 命令 | 重点 |
-|---|---|
-| `live` | 处理器输入授权、首次收件、正确计数、空文件零条、非法编码及超限打回、撤权 |
-| `live --app` | 无反调许可的清单；两设备并发编辑、账号隔离、重启后读回和重放 |
-| `live --stats` | 未授权 403、21 条记录跨页、跨日归属、账号设置和撤权 |
-| `live --bundle` | 三个模块共同运行，分别启用和授权；同一账号下统计基础记录及处理器结果 |
+- 文本计数：输入授权、首次收件、字符数、空文件零条、非法编码及超限打回、撤权。
+- 每日记录统计：未授权 403、跨页和跨日统计、账号设置、读取处理器结果和撤权。
+- 随手清单：无反调许可、两设备并发编辑、账号隔离、重启后读回和重放。
 
 PR 和 `main`、`dev` 推送运行离线测试。模板原仓库 `main` 推送另跑真实联调；派生仓库可在审阅后手动触发 **Package checks**。合成 HTTP 会话不能代替客户端真机和草稿恢复验收。
 

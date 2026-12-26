@@ -1,6 +1,6 @@
 # Processor：一份原件，一次尝试
 
-[返回首页](../README.md) · [参考实现](../main.py) · [协议测试](../tests/test_package.py)
+[返回首页](../README.md) · [业务实现](../modules/text_count/processor.py) · [宿主入口](../modules/text_count/main.py) · [协议测试](../tests/test_text_count.py)
 
 ## 先声明业务能力
 
@@ -20,7 +20,7 @@ Core 向获准的 `ear.processor` 2.0 绑定调用 `describe({})`。参数必须
 
 ## 再接手任务
 
-服务版本、额度和回退按 [Core 任务契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6/docs/development/live-tasks.md)核对。
+服务版本、额度和回退按 [Core 任务契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/docs/development/live-tasks.md)核对。
 
 ```text
 Tenon → 模块   tenon.initialize；模块回复 {}，再发 tenon.ready 等应答

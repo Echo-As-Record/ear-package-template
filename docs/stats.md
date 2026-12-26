@@ -1,12 +1,12 @@
 # 每日记录统计：读取本人记录
 
-[首页](../README.md) · [清单](../stats/package.toml) · [页面](../stats/page.json) · [业务](../stats/counts.py) · [入口](../stats/main.py) · [离线测试](../tests/test_stats.py)
+[首页](../README.md) · [清单](../package.toml) · [页面](../modules/record_count/page.json) · [业务](../modules/record_count/counts.py) · [入口](../modules/record_count/main.py) · [离线测试](../tests/test_record_count.py)
 
-`example.record_count.main` 按开始时间统计 UTC 自然日内的记录数，包含基础记录和处理结果。它不下载原件，不写公共记录，也不保存用户正文。只需要管理私有数据时，请用更简单的[随手清单](app.md)。
+`example.samples.record_count` 按开始时间统计 UTC 自然日内的记录数，包含基础记录和处理结果。它不下载原件，不写公共记录，也不保存用户正文。只需要管理私有数据时，请用更简单的[随手清单](app.md)。
 
 ## 只读页面
 
-`python3 -ISB tools/pack.py --stats dist` 单独装配。应用提供 `ear.app` 2.0，必须消费 `ear.context` 3.0。`describe({})` 同时声明 `records.read` 和两个方法的 `needs.permissions`。页面要求 `dated_list`、`readonly_list`，没有编辑字段或写入动作；不支持只读能力的客户端不能退回编辑模式。
+应用提供 `ear.app` 2.0，必须消费 `ear.context` 3.0。`describe({})` 同时声明 `records.read` 和两个方法的 `needs.permissions`。页面要求 `dated_list`、`readonly_list`，没有编辑字段或写入动作；不支持只读能力的客户端不能退回编辑模式。
 
 | 逻辑方法 `example.record_count` 1.0 | 输入 | 结果 |
 |---|---|---|

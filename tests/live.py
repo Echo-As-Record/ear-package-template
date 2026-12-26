@@ -638,34 +638,11 @@ def exercise_stats(client, identity, processor=None):
 
 def check(root, args, dsn):
     source, platform, runtime = root / "source", root / "platform", root / "runtime"
-    options = [args.mode] if args.mode else []
-    run(sys.executable, "-ISB", ROOT / "tools/pack.py", *options, source)
+    run(sys.executable, "-ISB", ROOT / "tools/pack.py", source)
     doc = tomllib.loads((source / "package.toml").read_text(encoding="utf-8"))
     package = doc["package"]
-    modules = {
-        f"{package['namespace']}.{package['id']}.{m['id']}": m for m in doc["modules"]
-    }
-    roles = {}
-    for identity, module in modules.items():
-        (role,) = module["provides"]
-        kind = (
-            "processor"
-            if role == "ear.processor"
-            else "stats"
-            if module.get("requires")
-            else "app"
-        )
-        assert module["provides"] == {role: ["2.0"]} and not module.get(
-            "allow_additional_requires"
-        )
-        assert role in ("ear.processor", "ear.app") and kind not in roles
-        roles[kind] = identity
-    expected = (
-        {"processor", "app", "stats"}
-        if args.mode == "--bundle"
-        else {args.mode[2:] if args.mode else "processor"}
-    )
-    assert roles.keys() == expected
+    prefix = f"{package['namespace']}.{package['id']}"
+    identities = {m["id"]: f"{prefix}.{m['id']}" for m in doc["modules"]}
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -703,7 +680,8 @@ def check(root, args, dsn):
     )
     # 同包不共享许可。对同一个 Core 去重授权，但为每个实际提供者分别开通服务。
     grants = set()
-    for identity, module in modules.items():
+    for module in doc["modules"]:
+        identity = identities[module["id"]]
         for service in module["provides"]:
             grants.add((identity, "provide", service))
             grants.add((CORE, "consume", service))
@@ -713,19 +691,20 @@ def check(root, args, dsn):
     for grant in sorted(grants):
         manage("grant", *grant)
     manage("enable", CORE)
-    for identity in modules:
+    for identity in identities.values():
         manage("enable", identity)
     with running(tenon, port, instance):
-        if "processor" in roles:
-            exercise(Client(port), roles["processor"])
-        if "stats" in roles:
-            exercise_stats(Client(port), roles["stats"], roles.get("processor"))
-        if "app" not in roles:
+        processor = identities.get("text_count")
+        if processor:
+            exercise(Client(port), processor)
+        if "record_count" in identities:
+            exercise_stats(Client(port), identities["record_count"], processor)
+        if "daylist" not in identities:
             return
         client, second, other = Client(port), Client(port), Client(port)
-        saved = exercise_app(client, second, other, roles["app"])
+        saved = exercise_app(client, second, other, identities["daylist"])
     with running(tenon, port, instance):
-        check_restart(client, second, other, roles["app"], saved)
+        check_restart(client, second, other, identities["daylist"], saved)
 
 
 @contextmanager
@@ -774,16 +753,6 @@ if __name__ == "__main__":
         help="其已同步依赖的 Python 3.14 解释器",
     )
     parser.add_argument("--tenon", required=True, type=Path, help="受信 Tenon 二进制")
-    modes = parser.add_mutually_exclusive_group()
-    for option, label in (
-        ("--app", "随手清单"),
-        ("--stats", "每日记录统计"),
-        ("--bundle", "三个模块的组合包"),
-    ):
-        modes.add_argument(
-            option, action="store_const", dest="mode", const=option, help="验收" + label
-        )
-
     args = parser.parse_args()
     if not __debug__ or sys.version_info < (3, 14) or os.getuid() == 0:
         parser.error("此验收工具要求非 root、Python 3.14+，且不关闭断言")

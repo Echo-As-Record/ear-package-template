@@ -2,15 +2,15 @@ manifest_version = 1
 
 [package]
 namespace = "example"
-id = "text_count"
-version = "0.3.0"
+id = "samples"
+version = "0.2.0"
 
 [[modules]]
-id = "main"
+id = "text_count"
 name = "文本字符统计"
 version = "0.3.0"
 protocol = "1.0"
-command = ["./main.py"]
+command = ["./modules/text_count/main.py"]
 
 # 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
 [modules.provides]
@@ -18,5 +18,32 @@ command = ["./main.py"]
 
 [[modules.requires]]
 service = "ear.task_context"
+version = "3.0"
+optional = false
+
+[[modules]]
+id = "daylist"
+name = "随手清单"
+description = "按日期写下几件事，调整顺序，在另一台设备继续编辑。"
+version = "0.2.0"
+protocol = "1.0"
+command = ["./modules/daylist/main.py"]
+
+[modules.provides]
+"ear.app" = ["2.0"]
+
+[[modules]]
+id = "record_count"
+name = "每日记录统计"
+description = "按记录开始时间（UTC）统计当天条数，可按类型列出。"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./modules/record_count/main.py"]
+
+[modules.provides]
+"ear.app" = ["2.0"]
+
+[[modules.requires]]
+service = "ear.context"
 version = "3.0"
 optional = false

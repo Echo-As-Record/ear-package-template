@@ -2,6 +2,8 @@
 
 这是一个可直接修改的 Tenon 软件包 `example.samples`。三个模块共用一份 [package.toml](package.toml)，一起交付，分别运行和授权。只使用 Python 3.11+ 标准库，无需 SDK。
 
+[模块开发指南](https://echo-as-record.github.io/docs/ear/dev/intro.html) · [修改第一个处理器](https://echo-as-record.github.io/docs/ear/dev/start.html) · [开发应用](https://echo-as-record.github.io/docs/ear/dev/apps.html) · [声明式页面](https://echo-as-record.github.io/docs/ear/dev/ui.html)
+
 | 模块 | 作用 | 从这里修改业务 |
 |---|---|---|
 | `modules/text_count/` | Processor：从文本笔记生成字符数记录 | [输入输出与计算](modules/text_count/processor.py) |
@@ -23,7 +25,9 @@ python3 -ISB tools/pack.py dist
 
 离线测试用合成数据启动成品进程。`dist` 必须是新目录；只交付其中的清单和模块，不安装仓库根目录。
 
-兼容 Ear Core `0.11.0`（`dev0-2`）和 Tenon 进程协议 `1.0`，联调版本见 [CI](.github/workflows/check.yml)。参阅[角色](docs/roles.md)、[包与身份](docs/package.md)、[测试](docs/testing.md)和[交付](docs/delivery.md)。
+兼容 Ear Core `0.11.0`（`dev0-2`）和 Tenon 进程协议 `1.0`，联调修订见 [CI](.github/workflows/check.yml)。在线开发版持续更新，复现本模板可查阅[配套版本的指南](https://github.com/Echo-As-Record/Echo-As-Record/tree/e6d5c953f84d68f9ac3b7cc023b9e11ca088ce9b/docs/developer)。
+
+使用合成数据在隔离环境中[检查成品和运行整包联调](https://echo-as-record.github.io/docs/ear/dev/check.html)。[安装和授权](https://echo-as-record.github.io/docs/ear/dev/delivery.html)前先审阅代码、依赖及指纹。不要在包中放入凭据或真实数据。清单的写入回执不会自动清理；发布自己的应用前请确定数据保留、备份和升级策略。
 
 **TODO**：待通用工具链支持按清单装配、限定交付文件和设置入口权限后，移除模板自带的打包脚本。
 

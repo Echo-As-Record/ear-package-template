@@ -1,4 +1,4 @@
-"""仅用标准库测试作者包。这里的宿主和原件窗口是测试替身，不连接已有服务。"""
+"""仅用标准库测试作者包。宿主与单连接原件流使用合成替身。"""
 
 import asyncio
 import hashlib
@@ -21,7 +21,6 @@ PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py"]
 def source(size):
     return {
         "file_size_bytes": size,
-        "handle": "attempt-1",
         "started_at": "2026-12-20T12:00:00Z",
         "ended_at": None,
         "type": "text_note",
@@ -50,31 +49,85 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(doc["manifest_version"], 1)
             self.assertEqual(module["protocol"], "1.0")
             self.assertNotIn("extensions", module)
-            self.assertEqual(module["provides"], {"ear.processor": ["1.0"]})
+            self.assertEqual(module["provides"], {"ear.processor": ["2.0"]})
             self.assertEqual(
                 module["requires"],
-                [{"service": "ear.task_context", "version": "2.0", "optional": False}],
+                [{"service": "ear.task_context", "version": "3.0", "optional": False}],
             )
 
 
 class BusinessFailureTest(unittest.IsolatedAsyncioTestCase):
-    async def test_calculation_error_is_not_a_rejection_or_zero_results(self):
+    def setUp(self):
         spec = importlib.util.spec_from_file_location("processor", ROOT / "main.py")
         impl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(impl)
+        self.impl = impl
+
+    async def test_calculation_error_is_not_a_rejection_or_zero_results(self):
+        impl = self.impl
         impl.process = Mock(side_effect=RuntimeError("private diagnostics"))
-        impl.send = Mock()
         module = impl.Module()
         module.binding = "b1"
-        module.request = AsyncMock(side_effect=[source(0), {}])
-        await module.start(2, "test-ticket", "b1")
-        impl.send.assert_called_once_with(id=2, result={"accepted": True})
-        accept, fail = module.request.await_args_list
-        self.assertEqual(accept.args[1]["method"], "accept")
+        module.request = AsyncMock(return_value={})
+        await module.start("attempt-1", source(0), "b1")
+        (fail,) = module.request.await_args_list
         self.assertEqual(fail.args[1]["method"], "fail")
         self.assertEqual(
             fail.args[1]["arguments"],
             {"handle": "attempt-1", "reason": "processor-failed"},
+        )
+
+    async def test_emit_waits_for_each_ack_and_never_replays_or_commits_on_error(self):
+        rows = [{"content": "一"}, {"content": "二"}]
+        self.impl.process = Mock(return_value=rows)
+        for failure in (
+            {},
+            {"received": 1},
+            {"received": False},
+            {"received": True, "extra": 1},
+            self.impl.Interrupted(),
+        ):
+            with self.subTest(error=failure):
+                module = self.impl.Module()
+                module.binding = "b1"
+                module.request = AsyncMock(side_effect=[{"received": True}, failure])
+                await module.start("h", source(0), "b1")
+                calls = [c.args[1] for c in module.request.await_args_list]
+                self.assertEqual([c["method"] for c in calls], ["emit", "emit"])
+                self.assertEqual(
+                    [c["arguments"] for c in calls],
+                    [{"handle": "h", "record": r} for r in rows],
+                )
+
+    async def test_record_limit_does_not_publish_a_prefix(self):
+        module = self.impl.Module()
+        module.binding = "b1"
+        module.request = AsyncMock(return_value={})
+        self.impl.process = Mock(return_value=[{"n": 1}] * 4097)
+        await module.start("h", source(0), "b1")
+        (failure,) = module.request.await_args_list
+        self.assertEqual(failure.args[1]["method"], "fail")
+        self.assertEqual(
+            failure.args[1]["arguments"], {"handle": "h", "reason": "invalid-result"}
+        )
+
+    async def test_multiple_records_finish_once_with_only_input_receipt(self):
+        module = self.impl.Module()
+        module.binding = "b1"
+        self.impl.process = Mock(return_value=[{"n": 1}, {"n": 2}])
+        module.request = AsyncMock(
+            side_effect=[
+                {"received": True},
+                {"received": True},
+                self.impl.Interrupted(),
+            ]
+        )
+        await module.start("h", source(0), "b1")
+        calls = [c.args[1] for c in module.request.await_args_list]
+        self.assertEqual([c["method"] for c in calls], ["emit", "emit", "complete"])
+        self.assertEqual(
+            calls[-1]["arguments"],
+            {"handle": "h", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()},
         )
 
 
@@ -100,12 +153,12 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup)
         self.view = {
             "service": "ear.task_context",
-            "version": "2.0",
+            "version": "3.0",
             "revision": 1,
             "bindings": [
-                {"id": "wrong", "provider": "other.app.main", "version": "2.0"},
-                {"id": "old", "provider": "ear.core.main", "version": "1.1"},
-                {"id": "b1", "provider": "ear.core.main", "version": "2.0"},
+                {"id": "wrong", "provider": "other.app.main", "version": "3.0"},
+                {"id": "old", "provider": "ear.core.main", "version": "2.0"},
+                {"id": "b1", "provider": "ear.core.main", "version": "3.0"},
             ],
         }
         self.send(
@@ -126,9 +179,9 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.send(id=1, result={})
         self.args = {
             "service": "ear.processor",
-            "version": "1.0",
+            "version": "2.0",
             "method": "start",
-            "arguments": {"ticket": "test-ticket"},
+            "arguments": {"handle": "attempt-1", "input": source(1)},
             "caller": {"module": "ear.core.main", "instance": "core-1"},
             "timeout_ms": 7000,
         }
@@ -166,24 +219,24 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frame["method"], "tenon.call")
         params = frame["params"]
         self.assertEqual((params["method"], params["binding"]), (method, "b1"))
-        if method != "accept":
-            self.assertNotIn("parent_id", params)
-            self.assertEqual(params["arguments"]["handle"], "attempt-1")
+        self.assertNotIn("parent_id", params)
+        self.assertEqual(params["arguments"]["handle"], "attempt-1")
         return frame["id"], params
 
     async def start(self, size, **metadata):
-        self.send(id=2, method="tenon.invoke", params=self.args)
-        key, params = await self.call("accept")
-        self.assertEqual(params["parent_id"], 2)
-        self.assertEqual(params["arguments"], {"ticket": "test-ticket"})
-        self.send(id=key, result=source(size) | metadata)
+        self.send(
+            id=2,
+            method="tenon.invoke",
+            params=self.args
+            | {"arguments": {"handle": "attempt-1", "input": source(size) | metadata}},
+        )
         ack = await self.read()
         self.assertEqual((ack["id"], ack["result"]), (2, {"accepted": True}))
 
     async def deliver(self, data, terminal="complete"):
         await self.start(len(data))
-        key, params = await self.call("next")
-        self.assertEqual(params["arguments"], {"handle": "attempt-1", "offset": 0})
+        key, params = await self.call("open")
+        self.assertEqual(params["arguments"], {"handle": "attempt-1"})
         endpoint = "ear-task-" + secrets.token_hex(16)
         token = secrets.token_bytes(32)
 
@@ -201,8 +254,15 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 id=key,
                 result={"endpoint": endpoint, "size": len(data), "key": token.hex()},
             )
+            if terminal == "complete":
+                emitted, request = await self.call("emit")
+                self.assertEqual(set(request["arguments"]), {"handle", "record"})
+                self.send(id=emitted, result={"received": True})
             reply, body = await self.call(terminal)
             self.send(id=reply, result={"received": True})
+            if terminal == "complete":
+                self.assertEqual(set(body["arguments"]), {"handle", "size", "sha256"})
+                return request["arguments"]["record"], body["arguments"]
             return body["arguments"]
 
     async def test_describe_is_strict_and_needs_no_ticket(self):
@@ -228,7 +288,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 {"arguments": []},
                 {"caller": {"module": "other.app.main", "instance": "other"}},
                 {"service": "other.processor"},
-                {"version": "2.0"},
+                {"version": "1.0"},
             ),
             3,
         ):
@@ -238,10 +298,9 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unicode_count_and_single_source(self):
         data = "你好，Ear".encode()
-        result = await self.deliver(data)
+        row, result = await self.deliver(data)
         self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
         self.assertEqual(result["size"], len(data))
-        (row,) = result["records"]
         self.assertEqual(
             row,
             {
@@ -254,7 +313,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.stop()
 
-    async def test_empty_success_has_receipt_and_no_window(self):
+    async def test_empty_success_has_receipt_and_no_stream(self):
         await self.start(0)
         reply, body = await self.call("complete")
         self.assertEqual(
@@ -263,7 +322,6 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 "handle": "attempt-1",
                 "size": 0,
                 "sha256": hashlib.sha256(b"").hexdigest(),
-                "records": [],
             },
         )
         self.send(id=reply, result={"received": True})
@@ -312,9 +370,17 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         for key, change in enumerate(
             (
                 {"caller": {"module": "other.app.main", "instance": "x"}},
-                {"arguments": {"ticket": "t", "raw_data_id": "foreign"}},
+                {"arguments": {"ticket": "old"}},
+                {"arguments": {"handle": "h", "input": source(1), "settings": {}}},
+                {
+                    "arguments": {
+                        "handle": "x",
+                        "input": source(0) | {"raw_data_id": "foreign"},
+                    }
+                },
+                {"arguments": {"handle": "x", "input": source(True)}},
                 {"method": "other"},
-                {"version": "2.0"},
+                {"version": "1.0"},
             ),
             2,
         ):
@@ -325,20 +391,21 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         await self.stop()
 
     async def test_rebinding_never_redirects_accepted_call(self):
-        self.send(id=2, method="tenon.invoke", params=self.args)
-        key, _ = await self.call("accept")
+        await self.start(1)
+        key, _ = await self.call("open")
         self.send(
             method="tenon.services_changed",
             params=self.view | {"revision": 2, "bindings": []},
         )
         self.send(method="tenon.services_changed", params=self.view)
-        self.send(id=key, result=source(10))
-        self.assertIn("error", await self.read())
+        self.send(id=key, result={})
+        self.send(id=3, method="tenon.invoke", params=self.args)
+        self.assertEqual((await self.read())["error"]["code"], -32008)
         await self.stop()
 
     async def test_shutdown_with_pending_call(self):
-        self.send(id=2, method="tenon.invoke", params=self.args)
-        key, _ = await self.call("accept")
+        await self.start(1)
+        key, _ = await self.call("open")
         self.send(id=3, method="tenon.shutdown", params={})
         cancel = await self.read()
         self.assertEqual(

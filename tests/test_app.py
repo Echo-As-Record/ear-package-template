@@ -301,6 +301,7 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
             )
         for change in (
             {"user_context": "old"},
+            {"settings": {"by_type": True}},
             {"user_id": 42},
             {"service": "ear.app"},
             {"version": "9.0"},

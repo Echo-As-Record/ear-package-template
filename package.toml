@@ -3,20 +3,20 @@ manifest_version = 1
 [package]
 namespace = "example"
 id = "text_count"
-version = "0.2.0"
+version = "0.3.0"
 
 [[modules]]
 id = "main"
 name = "文本字符统计"
-version = "0.2.0"
+version = "0.3.0"
 protocol = "1.0"
 command = ["./main.py"]
 
 # 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
 [modules.provides]
-"ear.processor" = ["1.0"]
+"ear.processor" = ["2.0"]
 
 [[modules.requires]]
 service = "ear.task_context"
-version = "2.0"
+version = "3.0"
 optional = false

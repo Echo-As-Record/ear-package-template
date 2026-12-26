@@ -10,15 +10,17 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-MANIFEST = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
+PACKAGE_ROOT = ROOT if (ROOT / "package.toml").is_file() else ROOT.parent
+MANIFEST = tomllib.loads((PACKAGE_ROOT / "package.toml").read_text(encoding="utf-8"))
 PACKAGE = MANIFEST["package"]
-(MODULE,) = MANIFEST["modules"]
+ENTRY = "./" + Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
+(MODULE,) = (m for m in MANIFEST["modules"] if m["command"] == [ENTRY])
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
 CORE, CONTEXT = "ear.core.main", "ear.task_context"
 FRAME_LIMIT = 1024 * 1024
 
 # 从这里改业务。describe 不携带模块身份、票据或用户信息。
-MAX_INPUT = 128 * 1024  # 示例业务限额，小于一个 1 MiB 窗口。
+MAX_INPUT = 128 * 1024  # 示例业务限额，非传输层分块大小。
 DESCRIPTION = {
     "inputs": [
         {"type": "text_note", "unformatted": True, "media_types": ["text/plain"]}
@@ -97,18 +99,19 @@ async def read_frame(reader):
     return frame
 
 
-async def read_window(window, size):
+async def read_source(channel, size):
     if (
-        type(window["size"]) is not int
-        or window["size"] != size
-        or not re.fullmatch(r"ear-task-[0-9a-f]{32}", window["endpoint"])
-        or not re.fullmatch(r"[0-9a-f]{64}", window["key"])
+        set(channel) != {"endpoint", "key", "size"}
+        or type(channel["size"]) is not int
+        or channel["size"] != size
+        or not re.fullmatch(r"ear-task-[0-9a-f]{32}", channel["endpoint"])
+        or not re.fullmatch(r"[0-9a-f]{64}", channel["key"])
     ):
         raise Interrupted
     async with asyncio.timeout(5):
-        reader, writer = await asyncio.open_unix_connection("\0" + window["endpoint"])
+        reader, writer = await asyncio.open_unix_connection("\0" + channel["endpoint"])
         try:
-            writer.write(bytes.fromhex(window["key"]))
+            writer.write(bytes.fromhex(channel["key"]))
             await writer.drain()
             data = await reader.readexactly(size)
             if await reader.read(1):
@@ -128,7 +131,6 @@ class Module:
         self.outgoing = 0
         self.pending = None
         self.job = None
-        self.parent = None
         self.ready = False
 
     def refresh(self, view):
@@ -139,7 +141,7 @@ class Module:
             (
                 item["id"]
                 for item in view["bindings"]
-                if item["provider"] == CORE and item["version"].startswith("2.")
+                if item["provider"] == CORE and item["version"].startswith("3.")
             ),
             None,
         )
@@ -162,8 +164,8 @@ class Module:
             raise Interrupted
         return reply["result"]
 
-    async def start(self, key, ticket, binding):
-        async def call(method, args, **extra):
+    async def start(self, handle, source, binding):
+        async def call(method, args):
             if not binding or self.binding != binding:
                 raise Interrupted
             result = await self.request(
@@ -173,27 +175,19 @@ class Module:
                     "method": method,
                     "arguments": args,
                     "timeout_ms": 5000,
-                    **extra,
                 },
             )
             if self.binding != binding:
                 raise Interrupted
+            if method in ("emit", "complete") and (
+                set(result) != {"received"} or result["received"] is not True
+            ):
+                raise Interrupted
             return result
 
         try:
-            # 只有 accept 是 start 的子调用；响应 start 后，计算在独立任务中继续。
-            source = await call("accept", {"ticket": ticket}, parent_id=key)
-            auth = {"handle": source["handle"]}
+            auth = {"handle": handle}
             size = source["file_size_bytes"]
-            if (
-                not isinstance(source["handle"], str)
-                or not source["handle"]
-                or type(size) is not int
-                or size < 0
-            ):
-                raise Interrupted
-            send(id=key, result={"accepted": True})
-            self.parent = None
 
             async def reject(reason, message):
                 await call("reject", auth | {"reason": reason, "message": message})
@@ -210,8 +204,8 @@ class Module:
                 return
             data = b""
             if size:
-                window = await call("next", auth | {"offset": 0})
-                data = await read_window(window, size)
+                channel = await call("open", auth)
+                data = await read_source(channel, size)
             try:
                 records = process(data, source)
             except UnicodeDecodeError:
@@ -221,29 +215,29 @@ class Module:
                 # 业务函数可替换，异常不出模块。通信结果未知时不补发另一种终态。
                 await call("fail", auth | {"reason": "processor-failed"})
                 return
-            # 回执不是落库保证。失联后由用户按原批次核对，不再发送第二份结果。
+            if len(records) > 4096:
+                await call("fail", auth | {"reason": "invalid-result"})
+                return
+            # 每次只交付一条。任何一条未获明确回执都要停下，不补发、不提交。
+            for record in records:
+                await call("emit", auth | {"record": record})
             await call(
                 "complete",
-                auth
-                | {
-                    "size": len(data),
-                    "sha256": hashlib.sha256(data).hexdigest(),
-                    "records": records,
-                },
+                auth | {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
             )
         except (Interrupted, OSError, EOFError, KeyError, TypeError, ValueError):
-            if self.parent is not None:
-                rpc_error(key, -32603)
-        finally:
-            self.parent = None
+            # 已确认接手，通信中断不补发第二种终态。
+            return
 
     def invoke(self, key, params):
-        args = params["arguments"]
+        args, caller = params.get("arguments"), params.get("caller")
         if (
-            params["service"] != "ear.processor"
-            or params["version"] != "1.0"
-            or params["caller"]["module"] != CORE
-            or not params["caller"]["instance"]
+            params.get("service") != "ear.processor"
+            or params.get("version") != "2.0"
+            or not isinstance(caller, dict)
+            or caller.get("module") != CORE
+            or not isinstance(caller.get("instance"), str)
+            or not caller["instance"].strip()
             or not isinstance(args, dict)
         ):
             rpc_error(key, -32602)
@@ -253,18 +247,31 @@ class Module:
             send(id=key, result=DESCRIPTION)
         elif (
             params["method"] != "start"
-            or set(args) != {"ticket"}
-            or not isinstance(args["ticket"], str)
-            or not args["ticket"]
+            or set(args) != {"handle", "input"}
+            or not isinstance(args["handle"], str)
+            or not args["handle"]
+            or not isinstance(args["input"], dict)
+            or set(args["input"])
+            != {
+                "type",
+                "format",
+                "media_type",
+                "started_at",
+                "ended_at",
+                "timezone",
+                "file_size_bytes",
+            }
+            or type(args["input"]["file_size_bytes"]) is not int
+            or args["input"]["file_size_bytes"] < 0
         ):
             rpc_error(key, -32602)
         elif self.job and not self.job.done():
             rpc_error(key, -32006)
         else:
-            self.parent = key
-            # 在接收 invoke 的这一刻固定绑定，不能等事件循环调度后再取。
+            # 先确认接手。随后的读取和提交是独立调用，不再嵌套在 start 中。
+            send(id=key, result={"accepted": True})
             self.job = asyncio.create_task(
-                self.start(key, args["ticket"], self.binding)
+                self.start(args["handle"], args["input"], self.binding)
             )
 
     async def run(self, reader):
@@ -306,12 +313,6 @@ class Module:
                 elif key is None:
                     if method == "tenon.services_changed":
                         self.refresh(msg["params"])
-                    elif (
-                        method == "tenon.cancel"
-                        and msg["params"]["id"] == self.parent
-                        and self.job
-                    ):
-                        self.job.cancel()
                 else:
                     if type(key) is not int or not incoming < key <= 2**53 - 1:
                         raise ValueError("invalid request id")

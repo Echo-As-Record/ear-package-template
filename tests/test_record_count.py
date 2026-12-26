@@ -1,4 +1,4 @@
-"""模拟宿主和合成记录，启动真实统计成品及三个组合入口。"""
+"""模拟宿主和合成记录，启动每日记录统计模块。"""
 
 import asyncio
 import json
@@ -59,20 +59,27 @@ def view(service, revision=1, binding="core-binding"):
     }
 
 
-class Wire(unittest.IsolatedAsyncioTestCase):
-    async def pack(self, mode):
+class StatsTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.out = root / "out"
         await asyncio.to_thread(
             subprocess.run,
-            [sys.executable, "-ISB", ROOT / "tools/pack.py", mode, self.out],
+            [sys.executable, "-ISB", ROOT / "tools/pack.py", self.out],
             capture_output=True,
             check=True,
             timeout=5,
         )
-        return tomllib.loads((self.out / "package.toml").read_text())
-
-    async def start(self, identity, module):
+        doc = tomllib.loads((self.out / "package.toml").read_text(encoding="utf-8"))
+        module = next(m for m in doc["modules"] if m["id"] == "record_count")
+        identity = ".".join(
+            (doc["package"]["namespace"], doc["package"]["id"], module["id"])
+        )
+        self.assertEqual(
+            module["requires"],
+            [{"service": "ear.context", "version": "3.0", "optional": False}],
+        )
+        self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
         self.data = self.out.parent / module["id"]
         self.data.mkdir()
         self.proc = await asyncio.create_subprocess_exec(
@@ -100,72 +107,8 @@ class Wire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read())["result"], {})
         self.assertEqual((await self.read())["method"], "tenon.ready")
         self.send(id=1, result={})
-        self.send(
-            id=2,
-            method="tenon.invoke",
-            params=invoke("describe", {}) | {"service": next(iter(module["provides"]))},
-        )
-        return (await self.read())["result"]
-
-    async def cleanup(self, proc):
-        if proc.returncode is None:
-            proc.kill()
-        await asyncio.wait_for(proc.wait(), 3)
-        proc.stdin.close()
-        self.assertEqual(await proc.stderr.read(), b"")
-
-    def send(self, **fields):
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}).encode() + b"\n")
-
-    async def read(self):
-        line = await asyncio.wait_for(self.proc.stdout.readline(), 3)
-        self.assertNotIn("合成私有正文", line.decode())
-        return json.loads(line)
-
-    async def stop(self):
-        self.send(id=100, method="tenon.shutdown", params={})
-        self.assertEqual(await self.read(), {"jsonrpc": "2.0", "id": 100, "result": {}})
-        self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
-
-
-class BundleTest(Wire):
-    async def test_all_three_entrypoints_reuse_sources_but_not_module_ids(self):
-        doc = await self.pack("--bundle")
-        self.assertEqual(
-            (doc["package"]["namespace"], doc["package"]["id"]), ("example", "samples")
-        )
-        roots = {
-            "text_count": ROOT,
-            "daylist": ROOT / "app",
-            "record_count": ROOT / "stats",
-        }
-        self.assertEqual({m["id"] for m in doc["modules"]}, set(roots))
-        self.assertEqual({p.name for p in self.out.iterdir()}, {*roots, "package.toml"})
-        for module in doc["modules"]:
-            key = module["id"]
-            root = roots[key]
-            (original,) = tomllib.loads((root / "package.toml").read_text())["modules"]
-            self.assertEqual(
-                module, original | {"id": key, "command": [f"./{key}/main.py"]}
-            )
-            for file in (self.out / key).iterdir():
-                self.assertEqual(file.read_bytes(), (root / file.name).read_bytes())
-            desc = await self.start("example.samples." + key, module)
-            self.assertEqual("settings" in desc, key == "record_count")
-            self.assertEqual("inputs" in desc, key == "text_count")
-            await self.stop()
-
-
-class StatsTest(Wire):
-    async def asyncSetUp(self):
-        doc = await self.pack("--stats")
-        (module,) = doc["modules"]
-        self.assertEqual(
-            module["requires"],
-            [{"service": "ear.context", "version": "3.0", "optional": False}],
-        )
-        self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
-        desc = await self.start("example.record_count.main", module)
+        self.send(id=2, method="tenon.invoke", params=invoke("describe", {}))
+        desc = (await self.read())["result"]
         self.assertEqual(desc["requested_permissions"], ["records.read"])
         self.assertEqual(desc["egress_scopes"], [])
         page = desc["pages"]["default"]
@@ -196,6 +139,26 @@ class StatsTest(Wire):
         self.assertEqual(query.get("cursor"), cursor)
         self.assertEqual((query["time_match"], query["limit"]), ("starts_in", 20))
         return frame["id"], query
+
+    async def cleanup(self, proc):
+        if proc.returncode is None:
+            proc.kill()
+        await asyncio.wait_for(proc.wait(), 3)
+        proc.stdin.close()
+        self.assertEqual(await proc.stderr.read(), b"")
+
+    def send(self, **fields):
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **fields}).encode() + b"\n")
+
+    async def read(self):
+        line = await asyncio.wait_for(self.proc.stdout.readline(), 3)
+        self.assertNotIn("合成私有正文", line.decode())
+        return json.loads(line)
+
+    async def stop(self):
+        self.send(id=100, method="tenon.shutdown", params={})
+        self.assertEqual(await self.read(), {"jsonrpc": "2.0", "id": 100, "result": {}})
+        self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
 
     async def test_interleaved_settings_and_pagination_are_per_call(self):
         self.send(id=3, method="tenon.invoke", params=call("a", by_type=True))

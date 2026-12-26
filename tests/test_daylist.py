@@ -1,4 +1,4 @@
-"""应用的离线契约、私有存储与独立成品进程。不需要安装 SDK、Tenon 或 Core。"""
+"""随手清单的离线契约、私有存储与成品进程。不需要安装 SDK、Tenon 或 Core。"""
 
 import asyncio
 import importlib.util
@@ -13,8 +13,10 @@ from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py", "--app"]
-spec = importlib.util.spec_from_file_location("example_app", ROOT / "app/main.py")
+PACK = [sys.executable, "-ISB", ROOT / "tools/pack.py"]
+spec = importlib.util.spec_from_file_location(
+    "daylist_main", ROOT / "modules/daylist/main.py"
+)
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
 DAY = "2026-12-25"
@@ -147,23 +149,8 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(
             subprocess.run, [*PACK, out], check=True, capture_output=True
         )
-        self.assertNotEqual(
-            (
-                await asyncio.to_thread(
-                    subprocess.run, [*PACK, out], check=False, capture_output=True
-                )
-            ).returncode,
-            0,
-        )
-        self.assertEqual(
-            {f.name for f in out.iterdir()},
-            {"package.toml", "main.py", "page.json", "daylist.py"},
-        )
-        doc = tomllib.loads((out / "package.toml").read_text())
-        (module,) = doc["modules"]
-        self.assertEqual(
-            (module["version"], doc["package"]["version"]), ("0.2.0", "0.2.0")
-        )
+        doc = tomllib.loads((out / "package.toml").read_text(encoding="utf-8"))
+        module = next(m for m in doc["modules"] if m["id"] == "daylist")
         self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
         self.assertNotIn("requires", module)
         self.assertFalse(module.get("allow_additional_requires"))
@@ -173,12 +160,12 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
             ),
             "version": module["version"],
         }
-        self.out = out
+        self.entry = out / module["command"][0]
         await self.start()
 
     async def start(self):
         self.proc = await asyncio.create_subprocess_exec(
-            self.out / "main.py",
+            self.entry,
             cwd=self.data.parent,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -213,7 +200,7 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(description["egress_scopes"], [])
         self.assertEqual(
             description["pages"],
-            {"default": json.loads((self.out / "page.json").read_bytes())},
+            {"default": json.loads(self.entry.with_name("page.json").read_bytes())},
         )
         self.calls = description["pages"]["default"]["calls"]
         (export,) = description["exports"]

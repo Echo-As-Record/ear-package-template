@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -ISB
-"""单模块、单槽、短任务示例：Python 3.11+ 标准库，不导入 Ear 或 Tenon SDK。"""
+"""文本处理器的单槽短任务入口：Python 3.11+ 标准库，不导入 Ear 或 Tenon SDK。"""
 
 import asyncio
 import hashlib
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from processor import DESCRIPTION, Rejected, check_input, process
 
-PACKAGE_ROOT = ROOT if (ROOT / "package.toml").is_file() else ROOT.parent
+PACKAGE_ROOT = ROOT.parents[1]
 MANIFEST = tomllib.loads((PACKAGE_ROOT / "package.toml").read_text(encoding="utf-8"))
 PACKAGE = MANIFEST["package"]
 ENTRY = "./" + Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()

@@ -17,18 +17,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Standard-library tests and author package
-        run: |
-          python3 -ISB -m unittest discover -s tests -v
-          python3 -ISB tools/pack.py "$RUNNER_TEMP/author"
-          test -x "$RUNNER_TEMP/author/main.py"
-          test -f "$RUNNER_TEMP/author/package.toml"
-          python3 -ISB tools/demo_app.py
-          python3 -ISB tools/pack.py --app "$RUNNER_TEMP/app"
-          test -x "$RUNNER_TEMP/app/main.py"
-          test -f "$RUNNER_TEMP/app/page.json"
-          python3 -ISB tools/pack.py --stats "$RUNNER_TEMP/stats"
-          python3 -ISB tools/pack.py --bundle "$RUNNER_TEMP/samples"
+      - name: Test modules and package contents
+        run: python3 -ISB -m unittest discover -s tests -v
 
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
   live:
@@ -54,15 +44,12 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host f219643ad5ac42f9b418a0eafac7bf1f1f4b4157
-          checkout_at Echo-As-Record 455231c7894cfbcdeb7fefd413e1f1fcfcfd80e6
+          checkout_at Echo-As-Record 2932cb316a3a4157d30d8066cd13e9b9d059af41
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
           docker pull postgres:17-alpine
-      - name: Exercise standalone examples and the combined package
+      - name: Exercise the installed package
         run: |
           python="$RUNNER_TEMP/Echo-As-Record/.venv/bin/python"
-          args=(--ear "$RUNNER_TEMP/Echo-As-Record" --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon")
-          "$python" -ISB tests/live.py "${args[@]}"
-          "$python" -ISB tests/live.py --app "${args[@]}"
-          "$python" -ISB tests/live.py --stats "${args[@]}"
-          "$python" -ISB tests/live.py --bundle "${args[@]}"
+          "$python" -ISB tests/live.py --ear "$RUNNER_TEMP/Echo-As-Record" \
+            --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"

@@ -237,7 +237,7 @@ class App:
             reject(query.parent, str(exc))
 
     async def run(self, reader):
-        root = ROOT if (ROOT / "package.toml").is_file() else ROOT.parent
+        root = ROOT.parents[1]
         manifest = tomllib.loads((root / "package.toml").read_text(encoding="utf-8"))
         package = manifest["package"]
         entry = "./" + Path(__file__).resolve().relative_to(root).as_posix()

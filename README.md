@@ -12,9 +12,9 @@
 
 ## 修改和离线测试
 
-在根清单中设置自己的 `namespace`、包名和模块身份，只保留需要的目录和 `[[modules]]`。增减文件或改名时同步更新 `files`、`command`、[交付检查](tests/test_package.py)和[联调场景](tests/live.py)。入口按完整命令匹配自身声明，例如 `command = ["./launch", "modules/daylist/main.py"]`；Git 中要保留 [launch](launch) 的可执行位。模块的 stdout 只写 Tenon 协议帧，诊断走 stderr。
+在根清单中设置自己的 `namespace`、包名和模块身份，只保留需要的目录和 `[[modules]]`。增删模块或更改入口时同步核对 `command`、[交付检查](tests/test_package.py)和[联调场景](tests/live.py)。入口按完整命令匹配自身声明，例如 `command = ["./launch", "modules/daylist/main.py"]`；Git 中要保留 [launch](launch) 的可执行位。模块的 stdout 只写 Tenon 协议帧，诊断走 stderr。
 
-`[package].files` 是可选的包根相对路径白名单。文件逐个选取，目录递归包含，不支持 glob 或排除表达式。根 `package.toml` 自动包含；省略 `files` 会交付整个源码目录。本模板只递归选择 [vendor/](vendor/)，逐项列出各模块的源码、页面和公共运行文件，不交付测试、CI、开发环境或私有数据。不要把凭据和真实数据放入仓库。
+`[package].files` 是可选的包根相对路径白名单。根 `package.toml` 自动包含；省略 `files` 会交付整个源码目录。本模板单列根目录的公共运行文件和许可证，递归交付 [modules/](modules/) 和 [vendor/](vendor/) 下的全部文件。目录内新增源码或资源无需修改 `files`。没有 glob 或排除规则：从本地目录安装时，隐藏文件、未跟踪文件和缓存也会随这两个目录交付。安装前检查目录内容，不要把凭据或真实数据放入仓库。
 
 开发机预先准备好 uv 和含 SQLite 的 Python 3.14.8，在 Linux 仓库根执行：
 
@@ -72,13 +72,13 @@ done
 
 ## 真实联调
 
-[CI](.github/workflows/check.yml) 保留手动 `workflow_dispatch`；派生仓库不会因推送或 PR 自动执行真实联调。只在审阅并信任待测修订后运行。使用非 root Linux 账号、可用的 Docker 和 `postgres:17-alpine`，按工作流准备已同步依赖的 Ear Core 与支持上述源码交付功能的 Tenon，然后在模板根目录执行：
+[CI](.github/workflows/check.yml) 保留手动 `workflow_dispatch`；派生仓库不会因推送或 PR 自动执行真实联调。只在审阅并信任待测修订后运行。使用非 root Linux 账号、可用的 Docker 和 `postgres:17-alpine`。按工作流准备受信任的 Ear Server 源码根目录 `EAR` 和 Tenon 可执行文件 `TENON`，无需在 Server 工作树中预装依赖。在模板根目录执行：
 
 ```sh
-python="$EAR/.venv/bin/python"
-"$python" -ISB tests/live.py --ear "$EAR" --ear-python "$python" --tenon "$TENON"
+uv python install 3.14.8
+"$(uv python find --managed-python 3.14.8)" -ISB tests/live.py --ear "$EAR" --tenon "$TENON"
 ```
 
-`EAR` 指向配套 Core 源码根目录，`TENON` 指向受信任的宿主可执行文件。联调用临时实例、数据库和合成账号；旧版 Core 仍由它自己的 `tests.integration.standard_core` 装配，模板直接从仓库根安装。测试检查已安装文件和逐模块预热，再验证处理器、应用、授权、跨账号隔离及重启。业务契约对应 Ear Core `0.11.0`（`dev0-2`）及 Tenon 进程协议 `1.0`，另见[模块验收指南](https://echo-as-record.github.io/docs/ear/dev/check.html)。
+测试在临时实例中让 Tenon 分别 `inspect` 两个源码根，按各自指纹 `install`。从已安装的 Core 包根执行 `./run --prewarm`，再用缓存中的解释器初始化临时实例。只有这一步预热会透传已设置的 `HTTPS_PROXY`。测试核对模板的安装内容，逐模块预热，用独立的 PostgreSQL 容器、回环地址和合成账号验证处理器、应用、授权、跨账号隔离及重启。业务契约对应 Ear API `dev0-2` 和 Tenon 进程协议 `1.0`，另见[模块验收指南](https://echo-as-record.github.io/docs/ear/dev/check.html)。
 
 采用 [Apache License 2.0](LICENSE)。再分发时保留相关声明、提供许可证副本并注明修改。

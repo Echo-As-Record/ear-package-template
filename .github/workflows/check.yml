@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           uv lock --check
-          "$(uv python find 3.14.8)" -ISB -m unittest discover -s tests -v
+          "$(uv python find --managed-python 3.14.8)" -ISB -m unittest discover -s tests -v
           test ! -e .venv
 
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
@@ -38,7 +38,7 @@ jobs:
     needs: offline
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'Echo-As-Record/ear-package-template' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 35 # 为三个模块各预留最多五分钟串行预热。
+    timeout-minutes: 35 # 为 Core 和三个模板模块各预留最多五分钟串行预热。
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -47,7 +47,7 @@ jobs:
         with:
           version: '0.13.6'
           enable-cache: false
-      - name: Build pinned public host and prepare isolated Core
+      - name: Build pinned public host and prepare Core source and test Python
         run: |
           set -euo pipefail
           checkout_at() {
@@ -57,12 +57,11 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host 8fb1d2f17869e613205c12a8c707b6475344ebfb
-          checkout_at Echo-As-Record e6d5c953f84d68f9ac3b7cc023b9e11ca088ce9b
+          checkout_at Echo-As-Record b4876e2cb183dc5290e7614bc68617ae731beb75
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
-          uv sync --project "$RUNNER_TEMP/Echo-As-Record" --locked --no-dev --python 3.14
+          uv python install 3.14.8
           docker pull postgres:17-alpine
-      - name: Exercise the installed package
+      - name: Exercise the installed packages
         run: |
-          python="$RUNNER_TEMP/Echo-As-Record/.venv/bin/python"
-          "$python" -ISB tests/live.py --ear "$RUNNER_TEMP/Echo-As-Record" \
-            --ear-python "$python" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"
+          "$(uv python find --managed-python 3.14.8)" -ISB tests/live.py \
+            --ear "$RUNNER_TEMP/Echo-As-Record" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"

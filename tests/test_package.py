@@ -13,29 +13,25 @@ MANIFEST = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
 
 
 class PackageTest(unittest.TestCase):
-    def test_only_runtime_files_are_selected(self):
-        expected = {
-            "launch",
-            "vendor/",
-            "pyproject.toml",
-            "uv.lock",
-            ".python-version",
-            "LICENSE",
-            "modules/text_count/main.py",
-            "modules/text_count/processor.py",
-            "modules/daylist/main.py",
-            "modules/daylist/daylist.py",
-            "modules/daylist/page.json",
-            "modules/record_count/main.py",
-            "modules/record_count/counts.py",
-            "modules/record_count/page.json",
-        }
-        self.assertCountEqual(MANIFEST["package"]["files"], expected)
-        for name in expected:
+    def test_source_selection(self):
+        files = MANIFEST["package"]["files"]
+        self.assertCountEqual(
+            files,
+            [
+                "launch",
+                "modules/",
+                "vendor/",
+                "pyproject.toml",
+                "uv.lock",
+                ".python-version",
+                "LICENSE",
+            ],
+        )
+        for name in files:
             with self.subTest(name=name):
                 path = ROOT / name
                 self.assertEqual(path.resolve(strict=True), path)
-                if name == "vendor/":
+                if name.endswith("/"):
                     self.assertTrue(path.is_dir() and any(path.iterdir()))
                 else:
                     self.assertTrue(path.is_file())
@@ -51,7 +47,7 @@ class PackageTest(unittest.TestCase):
             with self.subTest(module=module["id"]):
                 entry = f"modules/{module['id']}/main.py"
                 self.assertEqual(module["command"], ["./launch", entry])
-                self.assertIn(entry, MANIFEST["package"]["files"])
+                self.assertTrue((ROOT / entry).is_file())
                 self.assertEqual(module["startup_timeout_ms"], 300000)
                 self.assertEqual(module["protocol"], "1.0")
                 self.assertNotIn("extensions", module)
@@ -59,14 +55,14 @@ class PackageTest(unittest.TestCase):
 
     def test_vendored_uv_archives_and_executables(self):
         vendor = ROOT / "vendor"
-        expected = {"README.md", "LICENSE-APACHE", "LICENSE-MIT"}
+        for name in ("README.md", "LICENSE-APACHE", "LICENSE-MIT"):
+            self.assertTrue((vendor / name).is_file(), name)
         for arch in ("x86_64", "aarch64"):
             with self.subTest(arch=arch):
                 base = f"uv-{arch}-unknown-linux-musl"
                 archive = vendor / f"{base}.tar.gz"
                 compressed = vendor / f"{arch}.archive.sha256"
                 binary = vendor / f"{arch}.binary.sha256"
-                expected.update({archive.name, compressed.name, binary.name})
                 with archive.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 self.assertEqual(compressed.read_text().split(), [digest, archive.name])
@@ -76,7 +72,6 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(
                     binary.read_text().split(), [digest, f"uv-0.13.6-{arch}"]
                 )
-        self.assertEqual({p.name for p in vendor.iterdir()}, expected)
 
     def test_launch_requires_a_private_absolute_cache(self):
         for env in ({}, {"TENON_MODULE_CACHE": "."}):

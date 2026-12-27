@@ -636,9 +636,13 @@ def exercise_stats(client, identity, processor=None):
     print(f"{identity}：分页、跨日、双设备设置、账号隔离和两级撤权通过。", flush=True)
 
 
-def prewarm(runtime, prefix, identities, package):
-    # 本次验收使用空实例，只有一个已安装版本。检查交付内容，不从工作树执行。
+def installed_package(runtime, prefix):
+    # 临时空实例中每个包只有一个已安装版本，不从工作树执行。
     (installed,) = (p for p in (runtime / "packages" / prefix).iterdir() if p.is_dir())
+    return installed
+
+
+def verify_delivery(installed, package):
     expected = {Path("package.toml")}
     for name in package["files"]:
         source = ROOT / name
@@ -653,23 +657,54 @@ def prewarm(runtime, prefix, identities, package):
     for path in expected:
         assert (installed / path).read_bytes() == (ROOT / path).read_bytes(), path
 
-    # 避免三个冷缓存并发下载。和宿主一样，不透传测试进程的环境变量。
-    for identity in identities:
-        cache = runtime / "cache" / identity
-        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        output = subprocess.check_output(
-            ["./launch", "--prewarm"],
-            cwd=installed,
-            env={"TENON_MODULE_CACHE": str(cache)},
-            stdin=subprocess.DEVNULL,
-            timeout=300,
-        )
-        assert not output, "预热不得占用协议 stdout"
-        assert any(cache.iterdir()), identity
+
+def prewarm(runtime, installed, identity, launcher, *, https_proxy=None):
+    cache = runtime / "cache" / identity
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env = {"TENON_MODULE_CACHE": str(cache)}
+    if https_proxy:
+        env["HTTPS_PROXY"] = https_proxy
+    output = subprocess.check_output(
+        [launcher, "--prewarm"],
+        cwd=installed,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        timeout=300,
+    )
+    assert not output, "预热不得占用协议 stdout"
+    assert any(cache.iterdir()), identity
+    return cache
+
+
+def init_core(runtime, cfg):
+    installed = installed_package(runtime, CORE.rpartition(".")[0])
+    # 只有受信 Core 的依赖预热可使用管理员的 HTTPS 代理。
+    cache = prewarm(
+        runtime, installed, CORE, "./run", https_proxy=os.environ.get("HTTPS_PROXY")
+    )
+    subprocess.run(
+        [
+            cache / "venv/bin/python",
+            "-EBs",
+            "-m",
+            "src.ear_core",
+            "--config",
+            cfg,
+            "--init",
+        ],
+        cwd=installed,
+        env={},
+        stdin=subprocess.DEVNULL,
+        timeout=45,
+        check=True,
+    )
+    instance = (cfg.parent / "files/.ear-instance").read_text(encoding="ascii").strip()
+    assert str(uuid.UUID(instance)) == instance
+    return instance
 
 
 def check(root, args, dsn):
-    platform, runtime = root / "platform", root / "runtime"
+    runtime = root / "runtime"
     doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
     package = doc["package"]
     prefix = f"{package['namespace']}.{package['id']}"
@@ -683,31 +718,24 @@ def check(root, args, dsn):
     )
     cfg.chmod(0o600)
 
-    instance = run(
-        args.ear_python,
-        "-EBs",
-        "-m",
-        "tests.integration.standard_core",
-        "--config",
-        cfg,
-        "--output",
-        platform,
-        cwd=args.ear,
-    )
-    assert str(uuid.UUID(instance)) == instance
     tenon = [args.tenon, "--root", runtime]
 
     def manage(*params):
         return run(*tenon, *params)
 
-    # 旧版 Core 仍使用它自己的测试装配器；模板直接交给 Tenon 选择源码。
-    for source in (platform / "core", ROOT):
+    for source in (args.ear, ROOT):
         inspection = manage("inspect", source)
         (fingerprint,) = re.findall(
             r"^fingerprint=(sha256-v1:[0-9a-f]{64})$", inspection, re.MULTILINE
         )
         manage("install", source, "--approve", "--expected-fingerprint", fingerprint)
-    prewarm(runtime, prefix, identities.values(), package)
+
+    instance = init_core(runtime, cfg)
+    installed = installed_package(runtime, prefix)
+    verify_delivery(installed, package)
+    # 串行预热各模块冷缓存，不透传测试进程的环境变量。
+    for identity in identities.values():
+        prewarm(runtime, installed, identity, "./launch")
     (runtime / "config" / f"{CORE}.toml").write_text(
         f"config_path={json.dumps(str(cfg))}\n"
     )
@@ -779,20 +807,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ear", required=True, type=Path, help="受信 Ear Server 源码根目录"
     )
-    parser.add_argument(
-        "--ear-python",
-        required=True,
-        type=Path,
-        help="其已同步依赖的 Python 3.14 解释器",
-    )
     parser.add_argument("--tenon", required=True, type=Path, help="受信 Tenon 二进制")
     args = parser.parse_args()
     if not __debug__ or sys.version_info < (3, 14) or os.getuid() == 0:
         parser.error("此验收工具要求非 root、Python 3.14+，且不关闭断言")
     args.ear = args.ear.resolve(strict=True)
-    args.ear_python = (
-        args.ear_python.absolute()
-    )  # 保留虚拟环境入口，不解析到系统解释器。
     args.tenon = args.tenon.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="ear-template-", dir="/tmp") as temp:
         root = Path(temp)

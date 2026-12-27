@@ -57,7 +57,7 @@ jobs:
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host 8fb1d2f17869e613205c12a8c707b6475344ebfb
-          checkout_at eupho-server 0f9d0bc940c493af56f7bfd42f01e8e04773368a
+          checkout_at eupho-server 49bce3130843892e4f42167e78f7dd9c8be3229d
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv python install 3.14.8
           docker pull postgres:17-alpine

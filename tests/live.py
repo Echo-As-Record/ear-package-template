@@ -38,75 +38,6 @@ def until(probe, timeout=20):
     raise TimeoutError("等待合成验收条件超时")
 
 
-@contextmanager
-def database(root):
-    # 私有父目录；只挂载空的套接字子目录，不映射网络端口、不接受外部 DSN。
-    folder = root / "pg"
-    folder.mkdir()
-    folder.chmod(0o777)
-    container = run(
-        "docker",
-        "run",
-        "--rm",
-        "-d",
-        "--network=none",
-        "--mount",
-        f"type=bind,src={folder},dst=/test",
-        "-e",
-        "POSTGRES_HOST_AUTH_METHOD=trust",
-        "-e",
-        "POSTGRES_DB=package_test",
-        "postgres:17-alpine",
-        "-c",
-        "listen_addresses=",
-        "-c",
-        "unix_socket_directories=/var/run/postgresql,/test",
-        "-c",
-        "cluster_name=eupho_integration",
-    )
-    try:
-
-        def ready():
-            # 初始化阶段还会运行临时数据库，等容器的 PID 1 切到正式进程。
-            processes = run("docker", "top", container, "-eo", "pid,comm").splitlines()
-            if (
-                len(processes) < 2
-                or processes[1].split()[-1] != "postgres"
-                or not (folder / ".s.PGSQL.5432").is_socket()
-            ):
-                return False
-            probe = subprocess.run(
-                [
-                    "docker",
-                    "exec",
-                    container,
-                    "psql",
-                    "-h",
-                    "/test",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "package_test",
-                    "-Atc",
-                    "SHOW cluster_name",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
-            return probe.returncode == 0 and probe.stdout.strip() == "eupho_integration"
-
-        until(ready, timeout=45)
-        yield f"dbname=package_test host={folder} port=5432 user=postgres"
-    finally:
-        stopped = subprocess.run(
-            ["docker", "stop", container], capture_output=True, timeout=30, check=False
-        )
-        if stopped.returncode and sys.exception() is None:
-            raise RuntimeError("临时容器未能正常停止，请核对：" + container)
-
-
 class Client:
     def __init__(self, port):
         self.port = port
@@ -255,6 +186,12 @@ def exercise(client, identity):
     assert other.request("GET", GRANTS)["grants"] == []
     assert results(other, job["id"]) == []
     other.request("GET", API + "/processing/" + job["id"], status=404)
+    # 填满示例的 128 KiB 业务额度，跨越 SDK 读块并拆开一个 UTF-8 字符。
+    large = client.upload(b"a" * 65535 + "你".encode() + b"b" * 65534)
+    streamed = until(lambda: done(large))
+    assert streamed["status"] == "succeeded" and streamed["attempts"] == 1
+    (count,) = results(client, streamed["id"])
+    assert count["content"] == "字符数：131070"
     empty = client.upload(b"")
     zero = until(lambda: done(empty))
     assert zero["status"] == "succeeded" and zero["result_count"] == 0
@@ -658,14 +595,30 @@ def verify_delivery(installed, package):
         assert (installed / path).read_bytes() == (ROOT / path).read_bytes(), path
 
 
-def prewarm(runtime, installed, identity, launcher, *, https_proxy=None):
+def prewarm(runtime, installed, identity, launcher, *entries, https_proxy=None):
     cache = runtime / "cache" / identity
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {"TENON_MODULE_CACHE": str(cache)}
     if https_proxy:
         env["HTTPS_PROXY"] = https_proxy
+    # 宿主和文本模块锁定同一 SDK。可显式复用受信的 Git 检出，
+    # 不将管理员代理、全局 Git 配置或其他环境传给模板。
+    if entries == ("modules/text_count/main.py",) and (
+        local := os.environ.get("TENON_TEST_SOURCE")
+    ):
+        source = Path(local).resolve(strict=True)
+        project = tomllib.loads((installed / "pyproject.toml").read_text())
+        sdk = project["tool"]["uv"]["sources"]["tenon-module-sdk"]
+        if run("git", "-C", source, "rev-parse", "HEAD") != sdk["rev"]:
+            raise ValueError("本地 Tenon 提交与 SDK 锁不一致")
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0=f"url.{source.as_uri()}.insteadOf",
+            GIT_CONFIG_VALUE_0=sdk["git"],
+        )
+
     output = subprocess.check_output(
-        [launcher, "--prewarm"],
+        [launcher, "--prewarm", *entries],
         cwd=installed,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -676,34 +629,43 @@ def prewarm(runtime, installed, identity, launcher, *, https_proxy=None):
     return cache
 
 
-def init_core(runtime, cfg):
+def init_core(tenon, port):
+    runtime = tenon[-1]
     installed = installed_package(runtime, CORE.rpartition(".")[0])
     # 只有受信 Core 的依赖预热可使用管理员的 HTTPS 代理。
-    cache = prewarm(
+    prewarm(
         runtime, installed, CORE, "./run", https_proxy=os.environ.get("HTTPS_PROXY")
     )
-    subprocess.run(
-        [
-            cache / "venv/bin/python",
-            "-EBs",
-            "-m",
-            "src.eupho_core",
-            "--config",
-            cfg,
-            "--init",
-        ],
-        cwd=installed,
-        env={},
-        stdin=subprocess.DEVNULL,
-        timeout=45,
-        check=True,
-    )
-    instance = (cfg.parent / "files/.eupho-instance").read_text(encoding="ascii").strip()
-    assert str(uuid.UUID(instance)) == instance
+    data = runtime / "data" / CORE
+    assert not any(data.iterdir())
+    config = runtime / "config" / f"{CORE}.toml"
+    server = f"[server]\nport={port}\n"
+    owner = {"username": "fixture_owner", "password": secrets.token_hex(16)}
+    with config.open("x") as stream:
+        config.chmod(0o600)
+        stream.write(server + "[initial_admin]\n")
+        for key, value in owner.items():
+            stream.write(f"{key}={json.dumps(value)}\n")
+    run(*tenon, "enable", CORE)
+    with running(tenon, port) as instance:
+        client = Client(port)
+        session = client.request(
+            "POST", API + "/auth/login", owner | {"device_id": str(uuid.uuid7())}
+        )
+        assert session["user"]["is_admin"] is True
+        client.headers = {"Authorization": "Bearer " + session["access_token"]}
+        path = API + "/admin/settings"
+        settings = client.request("GET", path)
+        assert settings["registration_enabled"] is False
+        updated = client.request("PUT", path, settings | {"registration_enabled": True})
+        assert updated["registration_enabled"] is True
+        client.request("POST", API + "/auth/logout", status=204)
+    config.write_text(server)
+    run(*tenon, "disable", CORE)
     return instance
 
 
-def check(root, args, dsn):
+def check(root, args):
     runtime = root / "runtime"
     doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
     package = doc["package"]
@@ -712,12 +674,6 @@ def check(root, args, dsn):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    cfg = root / "eupho.toml"
-    cfg.write_text(
-        f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
-    )
-    cfg.chmod(0o600)
-
     tenon = [args.tenon, "--root", runtime]
 
     def manage(*params):
@@ -730,15 +686,12 @@ def check(root, args, dsn):
         )
         manage("install", source, "--approve", "--expected-fingerprint", fingerprint)
 
-    instance = init_core(runtime, cfg)
+    instance = init_core(tenon, port)
     installed = installed_package(runtime, prefix)
     verify_delivery(installed, package)
     # 串行预热各模块冷缓存，不透传测试进程的环境变量。
-    for identity in identities.values():
-        prewarm(runtime, installed, identity, "./launch")
-    (runtime / "config" / f"{CORE}.toml").write_text(
-        f"config_path={json.dumps(str(cfg))}\n"
-    )
+    for module in doc["modules"]:
+        prewarm(runtime, installed, identities[module["id"]], *module["command"])
     # 同包不共享许可。对同一个 Core 去重授权，但为每个实际提供者分别开通服务。
     grants = set()
     for module in doc["modules"]:
@@ -769,8 +722,9 @@ def check(root, args, dsn):
 
 
 @contextmanager
-def running(tenon, port, instance):
+def running(tenon, port, instance=None):
     # 重启时也要先用不带任何账号凭据的探针核对实例。
+    marker = tenon[-1] / "data" / CORE / "originals/.eupho-instance"
     probe = Client(port)
     with subprocess.Popen(
         [*tenon, "run"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True
@@ -779,18 +733,22 @@ def running(tenon, port, instance):
         def ready():
             if host.poll() is not None:
                 raise RuntimeError("Tenon 提前退出")
+            if not marker.is_file():
+                return False
             try:
                 info = probe.request("GET", "/info")
-            except (ConnectionError, TimeoutError):
+            except ConnectionError, TimeoutError:
                 return False
             # 即使有端口竞争，也绝不向未经核对的已有服务注册或上传。
-            assert info["instance_id"] == instance and info["mode"] == "normal"
+            current = marker.read_text(encoding="ascii").strip()
+            assert uuid.UUID(current).version == 7
+            assert instance is None or current == instance
+            assert info["instance_id"] == current and info["mode"] == "normal"
             assert API.removeprefix("/api/") in info["api_versions"]
-            return True
+            return current
 
         try:
-            until(ready)
-            yield
+            yield until(ready, timeout=45)
         finally:
             if host.poll() is None:
                 try:
@@ -815,5 +773,4 @@ if __name__ == "__main__":
     args.tenon = args.tenon.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="eupho-template-", dir="/tmp") as temp:
         root = Path(temp)
-        with database(root) as dsn:
-            check(root, args, dsn)
+        check(root, args)

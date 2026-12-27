@@ -15,7 +15,8 @@ __pycache__/
 /runtime/
 /instance/
 /config.toml
-/ear.toml
+# 兼顾旧实例的三字符配置名，限仓库根目录。
+/???.toml
 /eupho.toml
 .env
 .env.*

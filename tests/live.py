@@ -698,7 +698,7 @@ def init_core(runtime, cfg):
         timeout=45,
         check=True,
     )
-    instance = (cfg.parent / "files/.ear-instance").read_text(encoding="ascii").strip()
+    instance = (cfg.parent / "files/.eupho-instance").read_text(encoding="ascii").strip()
     assert str(uuid.UUID(instance)) == instance
     return instance
 

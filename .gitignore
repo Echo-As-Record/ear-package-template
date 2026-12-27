@@ -10,12 +10,13 @@ __pycache__/
 .DS_Store
 
 # 管理员私有成品、运行根和实例数据绝不能进模板。
-ear-delivery.json
+*-delivery.json
 /staged/
 /runtime/
 /instance/
 /config.toml
 /ear.toml
+/eupho.toml
 .env
 .env.*
 *.log

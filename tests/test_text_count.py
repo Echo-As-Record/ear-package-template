@@ -109,10 +109,10 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
         module = next(m for m in doc["modules"] if m["id"] == "text_count")
-        self.assertEqual(module["provides"], {"ear.processor": ["2.0"]})
+        self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
         self.assertEqual(
             module["requires"],
-            [{"service": "ear.task_context", "version": "3.0", "optional": False}],
+            [{"service": "eupho.task_context", "version": "3.0", "optional": False}],
         )
         self.identity = ".".join(
             [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
@@ -131,13 +131,13 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.cleanup)
         self.view = {
-            "service": "ear.task_context",
+            "service": "eupho.task_context",
             "version": "3.0",
             "revision": 1,
             "bindings": [
                 {"id": "wrong", "provider": "other.app.main", "version": "3.0"},
-                {"id": "old", "provider": "ear.core.main", "version": "2.0"},
-                {"id": "b1", "provider": "ear.core.main", "version": "3.0"},
+                {"id": "old", "provider": "eupho.core.main", "version": "2.0"},
+                {"id": "b1", "provider": "eupho.core.main", "version": "3.0"},
             ],
         }
         self.send(
@@ -157,11 +157,11 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ready["method"], ready["id"]), ("tenon.ready", 1))
         self.send(id=1, result={})
         self.args = {
-            "service": "ear.processor",
+            "service": "eupho.processor",
             "version": "2.0",
             "method": "start",
             "arguments": {"handle": "attempt-1", "input": source(1)},
-            "caller": {"module": "ear.core.main", "instance": "core-1"},
+            "caller": {"module": "eupho.core.main", "instance": "core-1"},
             "timeout_ms": 7000,
         }
 
@@ -216,7 +216,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         await self.start(len(data))
         key, params = await self.call("open")
         self.assertEqual(params["arguments"], {"handle": "attempt-1"})
-        endpoint = "ear-task-" + secrets.token_hex(16)
+        endpoint = "eupho-task-" + secrets.token_hex(16)
         token = secrets.token_bytes(32)
 
         async def serve(reader, writer):
@@ -276,10 +276,10 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         await self.stop()
 
     async def test_unicode_count_and_single_source(self):
-        data = "你好，Ear".encode()
+        data = "你好，Eupho".encode()
         row, result = await self.deliver(data)
         self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(result["size"], len(data))
+        self.assertEqual(result["size"], 14)
         self.assertEqual(
             row,
             {
@@ -287,7 +287,7 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
                 "ended_at": None,
                 "type": "character_count",
                 "evidence": "computed",
-                "content": "字符数：6",
+                "content": "字符数：8",
             },
         )
         await self.stop()

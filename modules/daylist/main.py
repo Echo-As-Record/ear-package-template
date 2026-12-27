@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))  # -I 不搜索工作目录，只加入经过审批的包目录。
 from daylist import Problem, encode, execute, open_store
 
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 LIMIT = 1024 * 1024
 
 
@@ -97,7 +97,7 @@ def invoke(db, description, params):
     # caller 由 Tenon 填入。subject 由 Core 选择，input 才是用户提交的业务参数。
     caller, args = params.get("caller"), params.get("arguments")
     if (
-        params.get("service") != "ear.app"
+        params.get("service") != "eupho.app"
         or params.get("version") != "2.0"
         or not isinstance(caller, dict)
         or caller.get("module") != CORE

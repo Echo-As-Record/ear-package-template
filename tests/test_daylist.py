@@ -129,11 +129,11 @@ class Sheets(unittest.TestCase):
 
 def invoke(method, args):
     return {
-        "service": "ear.app",
+        "service": "eupho.app",
         "version": "2.0",
         "method": method,
         "arguments": args,
-        "caller": {"module": "ear.core.main", "instance": "one"},
+        "caller": {"module": "eupho.core.main", "instance": "one"},
         "timeout_ms": 6000,
     }
 
@@ -143,7 +143,7 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         doc = tomllib.loads((ROOT / "package.toml").read_text(encoding="utf-8"))
         module = next(m for m in doc["modules"] if m["id"] == "daylist")
-        self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
+        self.assertEqual(module["provides"], {"eupho.app": ["2.0"]})
         self.assertNotIn("requires", module)
         self.assertFalse(module.get("allow_additional_requires"))
         self.module = {
@@ -263,8 +263,8 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
             {"version": "2.1"},
             {"service": "other.app"},
             {"caller": {"module": "lab.other.main", "instance": "one"}},
-            {"caller": {"module": "ear.core.main", "instance": None}},
-            {"caller": {"module": "ear.core.main", "instance": " "}},
+            {"caller": {"module": "eupho.core.main", "instance": None}},
+            {"caller": {"module": "eupho.core.main", "instance": " "}},
             {"caller": {}},
             {"caller": None},
         ):
@@ -289,7 +289,7 @@ class AppWire(unittest.IsolatedAsyncioTestCase):
             {"user_context": "old"},
             {"settings": {"by_type": True}},
             {"user_id": 42},
-            {"service": "ear.app"},
+            {"service": "eupho.app"},
             {"version": "9.0"},
             {"method": "internal"},
             {"method": []},

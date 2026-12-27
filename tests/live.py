@@ -22,7 +22,7 @@ from threading import Barrier
 ROOT = Path(__file__).resolve().parents[1]
 API = "/api/dev0-2"
 GRANTS = API + "/users/me/module-grants"
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 
 
 def run(*args, cwd=None, timeout=45):
@@ -62,7 +62,7 @@ def database(root):
         "-c",
         "unix_socket_directories=/var/run/postgresql,/test",
         "-c",
-        "cluster_name=ear_integration",
+        "cluster_name=eupho_integration",
     )
     try:
 
@@ -95,7 +95,7 @@ def database(root):
                 check=False,
                 timeout=5,
             )
-            return probe.returncode == 0 and probe.stdout.strip() == "ear_integration"
+            return probe.returncode == 0 and probe.stdout.strip() == "eupho_integration"
 
         until(ready, timeout=45)
         yield f"dbname=package_test host={folder} port=5432 user=postgres"
@@ -239,7 +239,7 @@ def exercise(client, identity):
     )
     assert approved["granted_inputs"]
     assert task(before) is None and task(client.upload(b"other", kind="other")) is None
-    raw = client.upload("你好，Ear".encode())
+    raw = client.upload("你好，Eupho".encode())
     job = until(lambda: done(raw))
     assert job["status"] == "succeeded" and job["attempts"] == job["result_count"] == 1
     (row,) = results(client, job["id"])
@@ -247,7 +247,7 @@ def exercise(client, identity):
     assert (row["type"], row["evidence"], row["content"]) == (
         "character_count",
         "computed",
-        "字符数：6",
+        "字符数：8",
     )
     print(f"{identity} → {row['content']}，同 ID 重传未产生第二条记录。", flush=True)
     other = Client(client.port)
@@ -540,7 +540,7 @@ def check_restart(client, second, other, identity, saved):
     assert first.index() == {"days": []}
     assert beta.load() == {"sheet": private} and beta.index() == {"days": [DAY]}
     print(
-        "ear.app 2.0 单向调用：停用、撤权、重启换绑、私有数据回读与删除重放通过。",
+        "eupho.app 2.0 单向调用：停用、撤权、重启换绑、私有数据回读与删除重放通过。",
         flush=True,
     )
 
@@ -687,7 +687,7 @@ def init_core(runtime, cfg):
             cache / "venv/bin/python",
             "-EBs",
             "-m",
-            "src.ear_core",
+            "src.eupho_core",
             "--config",
             cfg,
             "--init",
@@ -712,7 +712,7 @@ def check(root, args, dsn):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    cfg = root / "ear.toml"
+    cfg = root / "eupho.toml"
     cfg.write_text(
         f'[server]\nport={port}\n[auth]\nregistration_enabled=true\n[storage]\ndsn={json.dumps(dsn)}\ndirectory="files"\n'
     )
@@ -723,7 +723,7 @@ def check(root, args, dsn):
     def manage(*params):
         return run(*tenon, *params)
 
-    for source in (args.ear, ROOT):
+    for source in (args.eupho, ROOT):
         inspection = manage("inspect", source)
         (fingerprint,) = re.findall(
             r"^fingerprint=(sha256-v1:[0-9a-f]{64})$", inspection, re.MULTILINE
@@ -805,15 +805,15 @@ def running(tenon, port, instance):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--ear", required=True, type=Path, help="受信 Ear Server 源码根目录"
+        "--eupho", required=True, type=Path, help="受信 Eupho Server 源码根目录"
     )
     parser.add_argument("--tenon", required=True, type=Path, help="受信 Tenon 二进制")
     args = parser.parse_args()
     if not __debug__ or sys.version_info < (3, 14) or os.getuid() == 0:
         parser.error("此验收工具要求非 root、Python 3.14+，且不关闭断言")
-    args.ear = args.ear.resolve(strict=True)
+    args.eupho = args.eupho.resolve(strict=True)
     args.tenon = args.tenon.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="ear-template-", dir="/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="eupho-template-", dir="/tmp") as temp:
         root = Path(temp)
         with database(root) as dsn:
             check(root, args, dsn)

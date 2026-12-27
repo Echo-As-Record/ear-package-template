@@ -36,7 +36,7 @@ jobs:
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
   live:
     needs: offline
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'Echo-As-Record/ear-package-template' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.repository == 'eupho-project/eupho-package-template' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 35 # 为 Core 和三个模板模块各预留最多五分钟串行预热。
     steps:
@@ -52,16 +52,16 @@ jobs:
           set -euo pipefail
           checkout_at() {
             git init -q "$RUNNER_TEMP/$1"
-            git -C "$RUNNER_TEMP/$1" fetch --depth=1 "https://github.com/Echo-As-Record/$1.git" "$2"
+            git -C "$RUNNER_TEMP/$1" fetch --depth=1 "https://github.com/eupho-project/$1.git" "$2"
             git -C "$RUNNER_TEMP/$1" checkout -q --detach FETCH_HEAD
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
           checkout_at tenon-host 8fb1d2f17869e613205c12a8c707b6475344ebfb
-          checkout_at Echo-As-Record b4876e2cb183dc5290e7614bc68617ae731beb75
+          checkout_at eupho-server 0f9d0bc940c493af56f7bfd42f01e8e04773368a
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv python install 3.14.8
           docker pull postgres:17-alpine
       - name: Exercise the installed packages
         run: |
           "$(uv python find --managed-python 3.14.8)" -ISB tests/live.py \
-            --ear "$RUNNER_TEMP/Echo-As-Record" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"
+            --eupho "$RUNNER_TEMP/eupho-server" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"

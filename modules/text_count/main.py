@@ -1,4 +1,4 @@
-"""文本处理器的单槽短任务入口：仅用 Python 标准库，不导入 Ear 或 Tenon SDK。"""
+"""文本处理器的单槽短任务入口：仅用 Python 标准库，不导入 Eupho 或 Tenon SDK。"""
 
 import asyncio
 import hashlib
@@ -18,7 +18,7 @@ PACKAGE = MANIFEST["package"]
 ENTRY = Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
 (MODULE,) = (m for m in MANIFEST["modules"] if m["command"] == ["./launch", ENTRY])
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
-CORE, CONTEXT = "ear.core.main", "ear.task_context"
+CORE, CONTEXT = "eupho.core.main", "eupho.task_context"
 FRAME_LIMIT = 1024 * 1024
 
 
@@ -81,7 +81,7 @@ async def read_source(channel, size):
         set(channel) != {"endpoint", "key", "size"}
         or type(channel["size"]) is not int
         or channel["size"] != size
-        or not re.fullmatch(r"ear-task-[0-9a-f]{32}", channel["endpoint"])
+        or not re.fullmatch(r"eupho-task-[0-9a-f]{32}", channel["endpoint"])
         or not re.fullmatch(r"[0-9a-f]{64}", channel["key"])
     ):
         raise Interrupted
@@ -205,7 +205,7 @@ class Module:
     def invoke(self, key, params):
         args, caller = params.get("arguments"), params.get("caller")
         if (
-            params.get("service") != "ear.processor"
+            params.get("service") != "eupho.processor"
             or params.get("version") != "2.0"
             or not isinstance(caller, dict)
             or caller.get("module") != CORE

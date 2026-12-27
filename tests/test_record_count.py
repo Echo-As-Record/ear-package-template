@@ -16,12 +16,12 @@ ROW = {
     "type": "base",
     "content": "合成私有正文",
 }
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 
 
 def invoke(method, args):
     return {
-        "service": "ear.app",
+        "service": "eupho.app",
         "version": "2.0",
         "caller": {"module": CORE, "instance": "core"},
         "method": method,
@@ -68,9 +68,9 @@ class StatsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             module["requires"],
-            [{"service": "ear.context", "version": "3.0", "optional": False}],
+            [{"service": "eupho.context", "version": "3.0", "optional": False}],
         )
-        self.assertEqual(module["provides"], {"ear.app": ["2.0"]})
+        self.assertEqual(module["provides"], {"eupho.app": ["2.0"]})
         self.data = root / "private"
         self.data.mkdir()
         cache = root / "cache"
@@ -324,7 +324,9 @@ class StatsTest(unittest.IsolatedAsyncioTestCase):
         self.send(id=child, result={"items": [ROW], "next_cursor": None})
         self.send(id=4, method="tenon.invoke", params=call())
         child, _ = await self.page(4, "a")
-        self.send(method="tenon.services_changed", params=view("ear.context", 2, "new"))
+        self.send(
+            method="tenon.services_changed", params=view("eupho.context", 2, "new")
+        )
         self.assertEqual((await self.read())["params"], {"id": child})
         self.assertEqual((await self.read())["error"]["data"]["type"], "interrupted")
         self.send(id=child, result={"items": [ROW], "next_cursor": None})

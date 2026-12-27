@@ -1,4 +1,4 @@
-"""随手清单。只处理已核实的 subject 和页面业务参数，不依赖宿主 SDK 或 Ear 数据库。"""
+"""随手清单。只处理已核实的 subject 和页面业务参数，不依赖宿主 SDK 或 Eupho 数据库。"""
 
 import hashlib
 import json

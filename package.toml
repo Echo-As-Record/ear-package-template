@@ -25,10 +25,10 @@ startup_timeout_ms = 300000
 
 # 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
 [modules.provides]
-"ear.processor" = ["2.0"]
+"eupho.processor" = ["2.0"]
 
 [[modules.requires]]
-service = "ear.task_context"
+service = "eupho.task_context"
 version = "3.0"
 optional = false
 
@@ -42,7 +42,7 @@ command = ["./launch", "modules/daylist/main.py"]
 startup_timeout_ms = 300000
 
 [modules.provides]
-"ear.app" = ["2.0"]
+"eupho.app" = ["2.0"]
 
 [[modules]]
 id = "record_count"
@@ -54,9 +54,9 @@ command = ["./launch", "modules/record_count/main.py"]
 startup_timeout_ms = 300000
 
 [modules.provides]
-"ear.app" = ["2.0"]
+"eupho.app" = ["2.0"]
 
 [[modules.requires]]
-service = "ear.context"
+service = "eupho.context"
 version = "3.0"
 optional = false

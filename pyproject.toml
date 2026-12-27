@@ -1,5 +1,5 @@
 [project]
-name = "ear-package-template"
+name = "eupho-package-template"
 version = "0.2.0"
 requires-python = "==3.14.8"
 dependencies = []

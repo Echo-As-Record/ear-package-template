@@ -3,6 +3,6 @@ revision = 5
 requires-python = "==3.14.8"
 
 [[package]]
-name = "ear-package-template"
+name = "eupho-package-template"
 version = "0.2.0"
 source = { virtual = "." }

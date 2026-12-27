@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from counts import SETTINGS, Counts, Problem
 
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 LIMIT = 1024 * 1024
 
 
@@ -118,7 +118,7 @@ class App:
             reject(query.parent, "interrupted")
 
     def refresh(self, view):
-        if view["service"] != "ear.context" or view["revision"] <= self.revision:
+        if view["service"] != "eupho.context" or view["revision"] <= self.revision:
             return
         self.revision = view["revision"]
         choices = [
@@ -158,7 +158,7 @@ class App:
         if (
             not self.ready
             or not self.binding
-            or params.get("service") != "ear.app"
+            or params.get("service") != "eupho.app"
             or params.get("version") != "2.0"
             or not isinstance(caller, dict)
             or caller.get("module") != CORE

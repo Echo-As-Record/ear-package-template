@@ -4,22 +4,15 @@ manifest_version = 1
 namespace = "example"
 id = "samples"
 version = "0.2.0"
-# 根 package.toml 自动交付。目录递归包含；模块只列出实际使用的文件。
+# 根 package.toml 自动交付。两个目录递归交付全部文件，包括隐藏文件。
 files = [
     "launch",
+    "modules/",
     "vendor/",
     "pyproject.toml",
     "uv.lock",
     ".python-version",
     "LICENSE",
-    "modules/text_count/main.py",
-    "modules/text_count/processor.py",
-    "modules/daylist/main.py",
-    "modules/daylist/daylist.py",
-    "modules/daylist/page.json",
-    "modules/record_count/main.py",
-    "modules/record_count/counts.py",
-    "modules/record_count/page.json",
 ]
 
 [[modules]]

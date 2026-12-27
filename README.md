@@ -2,7 +2,7 @@
 
 这是一个可直接修改、从源码安装的 Tenon 软件包 `example.samples`。三个模块共用一份 [package.toml](package.toml)，一起交付，分别运行和授权。业务代码只用 Python 3.14.8 标准库，无需 SDK。
 
-[模块开发指南](https://echo-as-record.github.io/docs/eupho/dev/intro.html) · [修改第一个处理器](https://echo-as-record.github.io/docs/eupho/dev/start.html) · [开发应用](https://echo-as-record.github.io/docs/eupho/dev/apps.html) · [声明式页面](https://echo-as-record.github.io/docs/eupho/dev/ui.html)
+[模块开发指南](https://eupho-project.github.io/docs/eupho/dev/intro.html) · [修改第一个处理器](https://eupho-project.github.io/docs/eupho/dev/start.html) · [开发应用](https://eupho-project.github.io/docs/eupho/dev/apps.html) · [声明式页面](https://eupho-project.github.io/docs/eupho/dev/ui.html)
 
 | 模块 | 作用 | 从这里修改业务 |
 |---|---|---|
@@ -52,7 +52,7 @@ tenon --root "$ROOT" outdated example.samples
 tenon --root "$ROOT" upgrade --tracked example.samples --approve --compatible --expected-fingerprint "${NEW_FP:?}"
 ```
 
-安装不等于启用或授权。按[安装和授权指南](https://echo-as-record.github.io/docs/eupho/dev/delivery.html)给每个模块分别授予服务许可，并由用户决定是否授权输入或读取记录。随手清单的写入回执不会自动清理；发布前确定数据保留、备份和升级策略。
+安装不等于启用或授权。按[安装和授权指南](https://eupho-project.github.io/docs/eupho/dev/delivery.html)给每个模块分别授予服务许可，并由用户决定是否授权输入或读取记录。随手清单的写入回执不会自动清理；发布前确定数据保留、备份和升级策略。
 
 ## 模块怎么启动
 
@@ -89,6 +89,6 @@ uv python install 3.14.8
 "$(uv python find --managed-python 3.14.8)" -ISB tests/live.py --eupho "$EUPHO" --tenon "$TENON"
 ```
 
-测试在临时实例中让 Tenon 分别 `inspect` 两个源码根，按各自指纹 `install`。从已安装的 Core 包根执行 `./run --prewarm`，再用缓存中的解释器初始化临时实例。只有这一步预热会透传已设置的 `HTTPS_PROXY`。测试核对模板的安装内容，逐模块预热，用独立的 PostgreSQL 容器、回环地址和合成账号验证处理器、应用、授权、跨账号隔离及重启。业务契约对应 Eupho API `dev0-2` 和 Tenon 进程协议 `1.0`，另见[模块验收指南](https://echo-as-record.github.io/docs/eupho/dev/check.html)。
+测试在临时实例中让 Tenon 分别 `inspect` 两个源码根，按各自指纹 `install`。从已安装的 Core 包根执行 `./run --prewarm`，再用缓存中的解释器初始化临时实例。只有这一步预热会透传已设置的 `HTTPS_PROXY`。测试核对模板的安装内容，逐模块预热，用独立的 PostgreSQL 容器、回环地址和合成账号验证处理器、应用、授权、跨账号隔离及重启。业务契约对应 Eupho API `dev0-2` 和 Tenon 进程协议 `1.0`，另见[模块验收指南](https://eupho-project.github.io/docs/eupho/dev/check.html)。
 
 采用 [Apache License 2.0](LICENSE)。再分发时保留相关声明、提供许可证副本并注明修改。

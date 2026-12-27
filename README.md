@@ -54,9 +54,19 @@ tenon --root "$ROOT" upgrade --tracked example.samples --approve --compatible --
 
 安装不等于启用或授权。按[安装和授权指南](https://echo-as-record.github.io/docs/ear/dev/delivery.html)给每个模块分别授予服务许可，并由用户决定是否授权输入或读取记录。随手清单的写入回执不会自动清理；发布前确定数据保留、备份和升级策略。
 
+## 模块怎么启动
+
+以随手清单为例，Tenon 在只读包根执行 `./launch modules/daylist/main.py`。[启动器](launch) 是模板自己的 Shell 脚本，不是 Tenon 的安装钩子。安装时它不会运行。三个模块共用这份脚本，各自使用独立的可写缓存。
+
+1. 入口检查参数和 `TENON_MODULE_CACHE`，根据 `uname -m` 选择[随包 uv](vendor/README.md)。首次使用或缓存中的 uv 校验失败时，先校验压缩包，再解压、核对程序摘要并原子替换缓存中的可执行文件。
+2. 在本模块的 `prepare.lock` 保护下执行 `uv sync --locked --no-dev --no-install-project --python 3.14.8`。`venv/`、`uv-cache/`、`python/` 都在该模块的缓存目录内。每次启动都会核对环境，不必每次重新下载。
+3. `--prewarm` 到这里就退出。正常启动则用 `exec` 把启动器进程替换成 Python 入口，保留同一 PID 和协议管道。准备阶段从 `/dev/null` 读取、向 stderr 输出，避免消耗初始化帧或把日志写入协议 stdout。
+
+**如果添加第三方 Python 依赖**，除了更新项目清单和锁文件，还要检查启动参数。模板只用标准库，当前的 `-ISB` 包含 `-S`，不会自动加载虚拟环境的 `site-packages`。需要第三方库时去掉 `-S`，并同步调整离线测试的解释器参数，实际从安装目录验证导入。
+
 ## 首次启动和预热
 
-支持 Linux x86_64 和 aarch64。包内附带两个架构的 [uv musl 压缩包及许可证](vendor/README.md)，不需要预装 uv。启动器使用系统 shell、常用 GNU 工具、`flock`、`tar` 和 gzip。它校验并解压本机架构的 uv，按锁文件准备环境；若找不到匹配的 Python，首次准备需要联网。每个模块的启动超时为 `300000` 毫秒。
+支持 Linux x86_64 和 aarch64。需要系统 Shell、常用 GNU 工具、`flock`、`tar` 和 gzip，不需要预装 uv。若没有匹配的 Python，首次准备需要联网。每个模块的 `startup_timeout_ms = 300000` 覆盖环境准备、初始化和就绪，合计 5 分钟。
 
 Tenon 不继承宿主环境，而是在启动前为每个模块创建独立目录并传入绝对路径 `TENON_MODULE_CACHE`。缓存可重建，不能替代模块私有数据目录。若运行时必须离线，可先以运行账号从**已安装版本的包根**逐个预热。`ROOT` 指向同一实例，下面使用模板默认身份：
 

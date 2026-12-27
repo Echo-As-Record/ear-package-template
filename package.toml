@@ -3,7 +3,7 @@ manifest_version = 1
 [package]
 namespace = "example"
 id = "samples"
-version = "0.2.0"
+version = "0.3.0"
 # 根 package.toml 自动交付。两个目录递归交付全部文件，包括隐藏文件。
 files = [
     "launch",
@@ -18,8 +18,9 @@ files = [
 [[modules]]
 id = "text_count"
 name = "文本字符统计"
-version = "0.3.0"
+version = "0.4.0"
 protocol = "1.0"
+pipe = true
 command = ["./launch", "modules/text_count/main.py"]
 startup_timeout_ms = 300000
 
@@ -29,7 +30,7 @@ startup_timeout_ms = 300000
 
 [[modules.requires]]
 service = "eupho.task_context"
-version = "3.0"
+version = "4.0"
 optional = false
 
 [[modules]]

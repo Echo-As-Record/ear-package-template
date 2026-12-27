@@ -21,8 +21,10 @@ jobs:
         with:
           version: '0.13.6'
           enable-cache: false
-      - name: Prepare the pinned test interpreter
-        run: uv python install 3.14.8
+      - name: Prepare the pinned test interpreter and processor SDK
+        run: |
+          uv python install 3.14.8
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/test-env" uv sync --locked --group processor --no-install-project
       - name: Check lock, source selection and module processes offline
         env:
           UV_OFFLINE: '1'
@@ -30,7 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           uv lock --check
-          "$(uv python find --managed-python 3.14.8)" -ISB -m unittest discover -s tests -v
+          bash -n launch
+          "$RUNNER_TEMP/test-env/bin/python" -IB -W error -m unittest discover -s tests -v
           test ! -e .venv
 
   # 派生仓库默认只运行离线测试。真实联调会执行模块代码，只在信任该修订后手动触发。
@@ -56,12 +59,13 @@ jobs:
             git -C "$RUNNER_TEMP/$1" checkout -q --detach FETCH_HEAD
             test "$(git -C "$RUNNER_TEMP/$1" rev-parse HEAD)" = "$2"
           }
-          checkout_at tenon-host 8fb1d2f17869e613205c12a8c707b6475344ebfb
-          checkout_at eupho-server 49bce3130843892e4f42167e78f7dd9c8be3229d
+          checkout_at tenon-host 96370915c357f82a95ceff36e7044dec2296bc99
+          checkout_at eupho-server e026a84a6f802240b1df9eccd11778f7bdef5ee1
           cargo build --manifest-path "$RUNNER_TEMP/tenon-host/Cargo.toml" --release --locked
           uv python install 3.14.8
-          docker pull postgres:17-alpine
       - name: Exercise the installed packages
+        env:
+          TENON_TEST_SOURCE: ${{ runner.temp }}/tenon-host
         run: |
           "$(uv python find --managed-python 3.14.8)" -ISB tests/live.py \
             --eupho "$RUNNER_TEMP/eupho-server" --tenon "$RUNNER_TEMP/tenon-host/target/release/tenon"

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # 从 Tenon 提供的只读包根启动。初始化帧和整个 stdout 均留给模块。
 set -eu
 umask 077
@@ -6,25 +6,43 @@ export PATH=/usr/local/bin:/usr/bin:/bin
 cache=${TENON_MODULE_CACHE:?TENON_MODULE_CACHE must point to a private module cache}
 case "$cache" in /*) ;; *) exit 2 ;; esac
 [ -d "$cache" ] && [ ! -L "$cache" ] || exit 2
+prewarm=no
+if [ "${1-}" = --prewarm ]; then
+    prewarm=yes
+    shift
+    # 保留原有无参数预热；显式传入 App 入口时不准备处理器 SDK。
+    [ "$#" != 0 ] || set -- modules/text_count/main.py
+fi
 [ "$#" = 1 ] || exit 2
-case "$1" in
-    --prewarm) ;;
+entry=$1
+case "$entry" in
     modules/*/main.py)
-        module=${1#modules/}
+        module=${entry#modules/}
         case "${module%/main.py}" in ''|*[!a-z0-9_]*) exit 2 ;; esac ;;
     *) exit 2 ;;
 esac
-arch=$(uname -m)
-case "$arch" in x86_64|aarch64) ;; *) echo 'Unsupported Linux architecture' >&2; exit 1 ;; esac
-name=uv-$arch-unknown-linux-musl
-vendor=$PWD/vendor
+set -- sync --locked --no-dev --no-install-project --python 3.14.8
+flags=-ISB
+if [ "$entry" = modules/text_count/main.py ]; then
+    set -- "$@" --group processor
+    flags=-IB
+fi
 export HOME="$cache/home" UV_PROJECT_ENVIRONMENT="$cache/venv" UV_CACHE_DIR="$cache/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$cache/python" UV_NO_PROGRESS=1 GIT_TERMINAL_PROMPT=0
-mkdir -p "$HOME"
-uv="$cache/uv-0.13.6-$arch"
-# 并发预热只允许一个写者；所有下载、构建输出走 stderr。
+# 保留父进程的交付通道到 exec；任何外部准备命令都不能继承它。
 (
+    for path in /proc/self/fd/*; do
+        fd=${path##*/}
+        if [[ $fd -gt 2 && -S $path ]]; then exec {fd}>&-; fi
+    done
+    arch=$(uname -m)
+    case "$arch" in x86_64|aarch64) ;; *) echo 'Unsupported Linux architecture' >&2; exit 1 ;; esac
+    name=uv-$arch-unknown-linux-musl
+    vendor=$PWD/vendor
+    uv="$cache/uv-0.13.6-$arch"
+    exec 9>"$cache/prepare.lock"
     flock -x 9
+    mkdir -p "$HOME"
     if ! (cd "$cache" && sha256sum --check --status "$vendor/$arch.binary.sha256") 2>/dev/null; then
         (cd vendor && sha256sum --check --status "$arch.archive.sha256")
         tmp=$(mktemp "$cache/.uv.XXXXXXXX")
@@ -35,7 +53,7 @@ uv="$cache/uv-0.13.6-$arch"
         mv -fT -- "$tmp" "$uv"
         trap - EXIT
     fi
-    "$uv" sync --locked --no-dev --no-install-project --python 3.14.8
-) 9>"$cache/prepare.lock" </dev/null >&2
-[ "$1" != --prewarm ] || exit 0
-exec "$UV_PROJECT_ENVIRONMENT/bin/python" -ISB "$1"
+    "$uv" "$@" --offline 2>/dev/null || "$uv" "$@"
+) </dev/null >&2
+[ "$prewarm" = no ] || exit 0
+exec "$UV_PROJECT_ENVIRONMENT/bin/python" "$flags" "$entry"

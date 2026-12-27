@@ -1,12 +1,13 @@
-"""文本处理器的单槽短任务入口：仅用 Python 标准库，不导入 Eupho 或 Tenon SDK。"""
+"""文本处理器的单槽短任务入口。控制帧和 Pipe 端点均由 Tenon SDK 交付。"""
 
 import asyncio
 import hashlib
-import json
-import re
 import sys
 import tomllib
+from contextlib import suppress
 from pathlib import Path
+
+from tenon_sdk import RpcError, ServiceError, Session
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -19,190 +20,127 @@ ENTRY = Path(__file__).resolve().relative_to(PACKAGE_ROOT).as_posix()
 (MODULE,) = (m for m in MANIFEST["modules"] if m["command"] == ["./launch", ENTRY])
 ID = f"{PACKAGE['namespace']}.{PACKAGE['id']}.{MODULE['id']}"
 CORE, CONTEXT = "eupho.core.main", "eupho.task_context"
-FRAME_LIMIT = 1024 * 1024
+READ_TIMEOUT = 5
 
 
 class Interrupted(Exception):
     """结果未知或绑定失效：不重放，不自动改投。"""
 
 
-def send(**fields):
-    # 只有事件循环写 stdout；每条控制消息写完立刻刷新。
-    frame = json.dumps({"jsonrpc": "2.0", **fields}, allow_nan=False).encode() + b"\n"
-    if len(frame) > FRAME_LIMIT:
-        raise ValueError("oversized frame")
-    sys.stdout.buffer.write(frame)
-    sys.stdout.buffer.flush()
-
-
-def rpc_error(key, code):
-    send(id=key, error={"code": code, "message": "request rejected"})
-
-
-def invalid_number(_):
-    raise ValueError("non-finite number")
-
-
-def unique(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate key")
-    return obj
-
-
-async def read_frame(reader):
-    line = await reader.readline()
-    if not line.endswith(b"\n") or len(line) > FRAME_LIMIT or b"\r" in line:
-        raise ValueError("invalid transport frame")
-    frame = json.loads(
-        line.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number
-    )
-    if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
-        raise ValueError("invalid envelope")
-    if "id" in frame and (
-        type(frame["id"]) is not int or not 1 <= frame["id"] <= 2**53 - 1
-    ):
-        raise ValueError("invalid id")
-    if "method" in frame:
-        if (
-            not isinstance(frame["method"], str)
-            or not isinstance(frame.get("params"), dict)
-            or "result" in frame
-            or "error" in frame
-        ):
-            raise ValueError("invalid request")
-    elif "id" not in frame or ("result" in frame) == ("error" in frame):
-        raise ValueError("invalid reply")
-    return frame
-
-
-async def read_source(channel, size):
-    if (
-        set(channel) != {"endpoint", "key", "size"}
-        or type(channel["size"]) is not int
-        or channel["size"] != size
-        or not re.fullmatch(r"eupho-task-[0-9a-f]{32}", channel["endpoint"])
-        or not re.fullmatch(r"[0-9a-f]{64}", channel["key"])
-    ):
-        raise Interrupted
-    async with asyncio.timeout(5):
-        reader, writer = await asyncio.open_unix_connection("\0" + channel["endpoint"])
-        try:
-            writer.write(bytes.fromhex(channel["key"]))
-            await writer.drain()
-            data = await reader.readexactly(size)
-            if await reader.read(1):
-                raise Interrupted
-            return data
-        finally:
-            writer.close()
-            await writer.wait_closed()
+COMMUNICATION_ERRORS = (Interrupted, RpcError, OSError, EOFError, TypeError, ValueError)
 
 
 class Module:
-    """刻意只支持一个服务、一个必要依赖和一次在途调用；不是通用 RPC 库。"""
-
-    def __init__(self):
-        self.binding = None
-        self.revision = -1
-        self.outgoing = 0
-        self.pending = None
+    def __init__(self, peer):
+        self.peer = peer
         self.job = None
-        self.ready = False
+        self.binding = None
 
-    def refresh(self, view):
-        if view["service"] != CONTEXT or view["revision"] <= self.revision:
-            return
-        self.revision = view["revision"]
-        self.binding = next(
-            (
-                item["id"]
-                for item in view["bindings"]
-                if item["provider"] == CORE and item["version"].startswith("3.")
-            ),
-            None,
-        )
+    def current(self):
+        return self.peer.select(CONTEXT, CORE, "4.0")
 
-    async def request(self, method, params):
-        if self.outgoing >= 2**53 - 1:
-            raise Interrupted
-        self.outgoing += 1
-        self.pending = asyncio.get_running_loop().create_future()
-        try:
-            send(id=self.outgoing, method=method, params=params)
-            async with asyncio.timeout(6):
-                reply = await self.pending
-        except (TimeoutError, asyncio.CancelledError):
-            send(method="tenon.cancel", params={"id": self.outgoing})
-            raise
-        finally:
-            self.pending = None
-        if "error" in reply or not isinstance(reply.get("result"), dict):
-            raise Interrupted
-        return reply["result"]
+    async def initialize(self, config):
+        if config or not self.current():
+            raise ValueError("unexpected config or missing Core binding")
+
+    async def watch(self):
+        # 已交付的 Pipe 不会随绑定自动关闭；换绑时也要打断阻塞中的读取。
+        while True:
+            await self.peer.changed.wait()
+            self.peer.changed.clear()
+            if self.job and not self.job.done() and self.current() != self.binding:
+                self.job.cancel()
+
+    async def close(self):
+        if self.job:
+            self.job.cancel()
+            await asyncio.gather(self.job, return_exceptions=True)
+
+    async def read_source(self, binding, call, size):
+        # 业务层已限制到 128 KiB；按实收块计算回执，读满后仍需核对 EOF。
+        data = bytearray()
+        digest = hashlib.sha256()
+        if size:
+            accepted = False
+            pipe = await self.peer.create_pipe(binding, "receive")
+            try:
+                with pipe:
+                    reply = await call("open", pipe_id=pipe.pipe_id)
+                    if (
+                        set(reply) != {"size"}
+                        or type(reply["size"]) is not int
+                        or reply["size"] != size
+                    ):
+                        raise Interrupted
+                    accepted = True
+                    async with asyncio.timeout(READ_TIMEOUT):
+                        while chunk := await pipe.read(
+                            min(65536, size - len(data) + 1)
+                        ):
+                            if len(data) + len(chunk) > size:
+                                raise Interrupted
+                            digest.update(chunk)
+                            data.extend(chunk)
+                        if len(data) != size:
+                            raise Interrupted
+            finally:
+                if not accepted:
+                    # 先关闭本端，再尽力撤回未领取的另一端。回执丢失也绝不重开。
+                    with suppress(*COMMUNICATION_ERRORS):
+                        async with asyncio.timeout(0.5):
+                            await self.peer.cancel_pipe(pipe.pipe_id)
+        return bytes(data), digest.hexdigest()
 
     async def start(self, handle, source, binding):
-        async def call(method, args):
-            if not binding or self.binding != binding:
+        async def call(method, **args):
+            if self.current() != binding:
                 raise Interrupted
-            result = await self.request(
-                "tenon.call",
-                {
-                    "binding": binding,
-                    "method": method,
-                    "arguments": args,
-                    "timeout_ms": 5000,
-                },
+            result = await self.peer.call(
+                binding, method, {"handle": handle, **args}, timeout_ms=5000
             )
-            if self.binding != binding:
+            if self.current() != binding or not isinstance(result, dict):
                 raise Interrupted
-            if method in ("emit", "complete") and (
+            if method in ("emit", "complete", "reject") and (
                 set(result) != {"received"} or result["received"] is not True
             ):
                 raise Interrupted
             return result
 
         try:
-            auth = {"handle": handle}
-            size = source["file_size_bytes"]
-
-            async def reject(exc):
-                reason, message = exc.args
-                await call("reject", auth | {"reason": reason, "message": message})
-
+            if self.current() != binding:
+                return
             try:
                 check_input(source)
+                try:
+                    data, digest = await self.read_source(
+                        binding, call, source["file_size_bytes"]
+                    )
+                except COMMUNICATION_ERRORS:
+                    # 未发过终态；只通过原绑定报告读取失败。
+                    await call("fail", reason="interrupted")
+                    return
+                try:
+                    records = process(data, source)
+                except Rejected:
+                    raise
+                except Exception:  # noqa: BLE001
+                    await call("fail", reason="processor-failed")
+                    return
             except Rejected as exc:
-                await reject(exc)
-                return
-            data = b""
-            if size:
-                channel = await call("open", auth)
-                data = await read_source(channel, size)
-            try:
-                records = process(data, source)
-            except Rejected as exc:
-                await reject(exc)
-                return
-            except Exception:  # noqa: BLE001
-                # 通信结果未知时不能补发终态，因此仅捕获业务计算中的异常。
-                await call("fail", auth | {"reason": "processor-failed"})
+                reason, message = exc.args
+                await call("reject", reason=reason, message=message)
                 return
             if len(records) > 4096:
-                await call("fail", auth | {"reason": "invalid-result"})
+                await call("fail", reason="invalid-result")
                 return
-            # 每次只交付一条。任何一条未获明确回执都要停下，不补发、不提交。
             for record in records:
-                await call("emit", auth | {"record": record})
-            await call(
-                "complete",
-                auth | {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
-            )
-        except (Interrupted, OSError, EOFError, KeyError, TypeError, ValueError):
-            # 已确认接手，通信中断不补发第二种终态。
+                await call("emit", record=record)
+            await call("complete", size=len(data), sha256=digest)
+        except COMMUNICATION_ERRORS:
+            # 已确认接手，通信中断不重放候选、不补发第二种终态。
             return
 
-    def invoke(self, key, params):
+    async def invoke(self, key, params):
         args, caller = params.get("arguments"), params.get("caller")
         if (
             params.get("service") != "eupho.processor"
@@ -213,13 +151,14 @@ class Module:
             or not caller["instance"].strip()
             or not isinstance(args, dict)
         ):
-            rpc_error(key, -32602)
-        elif not self.ready or not self.binding:
-            rpc_error(key, -32008)
-        elif params["method"] == "describe" and not args:
-            send(id=key, result=DESCRIPTION)
-        elif (
-            params["method"] != "start"
+            raise ServiceError("invalid-request")
+        binding = self.current()
+        if not binding:
+            raise ServiceError("unavailable")
+        if params.get("method") == "describe" and not args:
+            return DESCRIPTION
+        if (
+            params.get("method") != "start"
             or set(args) != {"handle", "input"}
             or not isinstance(args["handle"], str)
             or not args["handle"]
@@ -237,95 +176,33 @@ class Module:
             or type(args["input"]["file_size_bytes"]) is not int
             or args["input"]["file_size_bytes"] < 0
         ):
-            rpc_error(key, -32602)
-        elif self.job and not self.job.done():
-            rpc_error(key, -32006)
-        else:
-            # 先确认接手。随后的读取和提交是独立调用，不再嵌套在 start 中。
-            send(id=key, result={"accepted": True})
-            self.job = asyncio.create_task(
-                self.start(args["handle"], args["input"], self.binding)
-            )
-
-    async def run(self, reader):
-        init = await read_frame(reader)
-        params = init["params"]
-        if (
-            init["method"] != "tenon.initialize"
-            or params["protocol"] != "1.0"
-            or params["module"] != {"id": ID, "version": MODULE["version"]}
-            or params["config"]
-        ):
-            raise ValueError("unexpected initialization")
-        (view,) = params["dependencies"]
-        self.refresh(view)
-        if not self.binding:
-            raise ValueError("missing Core binding")
-        incoming = init["id"]
-        send(id=incoming, result={})
-        self.outgoing = 1
-        send(id=1, method="tenon.ready", params={})
-        try:
-            while True:
-                msg = await read_frame(reader)
-                method, key = msg.get("method"), msg.get("id")
-                if method is None:  # 响应编号与反向请求编号分开管理。
-                    if not self.ready:
-                        if key != 1 or msg.get("result") != {}:
-                            raise Interrupted
-                        self.ready = True
-                    elif (
-                        key == self.outgoing
-                        and self.pending
-                        and not self.pending.done()
-                    ):
-                        self.pending.set_result(msg)
-                        await asyncio.sleep(
-                            0
-                        )  # 先让已完成的工作释放单槽，再读下一条请求。
-                elif key is None:
-                    if method == "tenon.services_changed":
-                        self.refresh(msg["params"])
-                else:
-                    if type(key) is not int or not incoming < key <= 2**53 - 1:
-                        raise ValueError("invalid request id")
-                    incoming = key
-                    if method == "tenon.shutdown":
-                        break
-                    if method == "tenon.invoke":
-                        self.invoke(key, msg["params"])
-                    else:
-                        rpc_error(key, -32601)
-        finally:
-            if self.job:
-                self.job.cancel()
-                await asyncio.gather(self.job, return_exceptions=True)
-        send(id=incoming, result={})
+            raise ServiceError("invalid-request")
+        if self.job and not self.job.done():
+            raise ServiceError("busy")
+        # 立即返回接手回执。后续工作独立运行，不携带 start 的 parent_id。
+        self.binding = binding
+        self.job = asyncio.create_task(
+            self.start(args["handle"], args["input"], binding)
+        )
+        return {"accepted": True}
 
 
 async def main():
-    reader = asyncio.StreamReader(limit=FRAME_LIMIT)
-    loop = asyncio.get_running_loop()
-    transport, _ = await loop.connect_read_pipe(
-        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+    peer = await Session.stdio()
+    module = Module(peer)
+    await peer.run(
+        ID,
+        MODULE["version"],
+        module.initialize,
+        module.invoke,
+        module.watch,
+        module.close,
     )
-    try:
-        await Module().run(reader)
-    finally:
-        transport.close()
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except (
-        Interrupted,
-        OSError,
-        EOFError,
-        KeyError,
-        ValueError,
-        TypeError,
-        RecursionError,
-    ):
+    except (*COMMUNICATION_ERRORS, KeyError, RecursionError):
         # 不回显原件、协议帧、凭据或私有路径。
         sys.exit("模块启动或通信失败，请检查绑定、权限和版本")

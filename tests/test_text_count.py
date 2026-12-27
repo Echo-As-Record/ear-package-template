@@ -1,18 +1,27 @@
-"""文本计数处理器。宿主与单连接原件流使用合成替身。"""
+"""合成任务：SDK 管道读写和控制帧分开验证，端点交付留给真实宿主。"""
 
 import asyncio
 import hashlib
 import importlib.util
 import json
-import secrets
+import os
 import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock, call, patch
+
+from tenon_sdk import Pipe, RpcError, ServiceError, Session
 
 ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "text_count_main", ROOT / "modules/text_count/main.py"
+)
+impl = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(impl)
+ACK = {"received": True}
+AUTH = {"handle": "attempt-1"}
 
 
 def source(size):
@@ -27,80 +36,253 @@ def source(size):
     }
 
 
-class BusinessFailureTest(unittest.IsolatedAsyncioTestCase):
+def start(size):
+    return {
+        "service": "eupho.processor",
+        "version": "2.0",
+        "method": "start",
+        "arguments": AUTH | {"input": source(size)},
+        "caller": {"module": "eupho.core.main", "instance": "core-1"},
+        "timeout_ms": 7000,
+    }
+
+
+class ProcessorTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location(
-            "text_count_main", ROOT / "modules/text_count/main.py"
+        self.peer = Mock(spec=Session)
+        self.peer.select.return_value = "b1"
+        self.peer.changed = asyncio.Event()
+        self.module = impl.Module(self.peer)
+        self.addAsyncCleanup(self.module.close)
+
+    async def run_task(self, size):
+        self.assertEqual(await self.module.invoke(2, start(size)), {"accepted": True})
+        await asyncio.wait_for(self.module.job, 2)
+
+    def calls(self):
+        return [(c.args[1], c.args[2]) for c in self.peer.call.await_args_list]
+
+    def endpoint(self, *blocks):
+        pipe = Mock(spec=Pipe, pipe_id="pipe-1")
+        pipe.close.return_value = None
+        pipe.__enter__ = Mock(return_value=pipe)
+        pipe.__exit__ = Mock(side_effect=lambda *_: pipe.close())
+        pipe.read.side_effect = blocks
+        self.peer.create_pipe.return_value = pipe
+        return pipe
+
+    async def test_unicode_count_across_blocks_and_pipe_backpressure(self):
+        data = b"a" * 65535 + "你".encode() + b"b" * 65534
+        reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        with Pipe("pipe-1", reader, False) as rx, Pipe("pipe-1", writer, True) as tx:
+            self.peer.create_pipe.return_value = rx
+            self.peer.call.side_effect = [{"size": len(data)}, ACK, ACK]
+
+            async def send():
+                await tx.write(data)
+                tx.close()
+
+            await asyncio.wait_for(asyncio.gather(self.run_task(len(data)), send()), 3)
+            with self.assertRaises(ValueError):
+                await rx.read(1)  # 处理器已关闭读取端。
+        self.peer.create_pipe.assert_awaited_once_with("b1", "receive")
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.assertEqual(
+            self.peer.call.await_args_list,
+            [
+                call("b1", "open", AUTH | {"pipe_id": "pipe-1"}, timeout_ms=5000),
+                call(
+                    "b1",
+                    "emit",
+                    AUTH
+                    | {
+                        "record": {
+                            "started_at": source(0)["started_at"],
+                            "ended_at": None,
+                            "type": "character_count",
+                            "evidence": "computed",
+                            "content": "字符数：131070",
+                        }
+                    },
+                    timeout_ms=5000,
+                ),
+                call(
+                    "b1",
+                    "complete",
+                    AUTH
+                    | {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+                    timeout_ms=5000,
+                ),
+            ],
         )
-        impl = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(impl)
-        self.impl = impl
+
+    async def test_open_receipt_required_before_read_no_retry_or_fallback(self):
+        for bad in (
+            None,
+            [],
+            {},
+            {"size": True},
+            {"size": 1.0},
+            {"size": 2},
+            {"size": 1, "extra": "unexpected"},
+            RpcError(-32004),
+            TimeoutError(),
+        ):
+            with self.subTest(bad=bad):
+                self.peer.reset_mock()
+                pipe = self.endpoint(b"x", b"")
+                self.peer.call.side_effect = [bad, {}]
+                self.peer.cancel_pipe.side_effect = RpcError(-32002)
+                await self.run_task(1)
+                self.peer.create_pipe.assert_awaited_once_with("b1", "receive")
+                self.peer.cancel_pipe.assert_awaited_once_with("pipe-1")
+                pipe.read.assert_not_awaited()
+                pipe.close.assert_called_once()
+                self.assertEqual(
+                    self.calls(),
+                    [
+                        ("open", AUTH | {"pipe_id": "pipe-1"}),
+                        ("fail", AUTH | {"reason": "interrupted"}),
+                    ],
+                )
+
+    async def test_invalid_or_truncated_stream_never_publishes(self):
+        for blocks in ((b"",), (b"x", b"y"), (b"xy",), (OSError(),)):
+            with self.subTest(blocks=blocks):
+                self.peer.reset_mock()
+                pipe = self.endpoint(*blocks)
+                self.peer.call.side_effect = [{"size": 1}, {}]
+                await self.run_task(1)
+                pipe.close.assert_called_once()
+                self.peer.cancel_pipe.assert_not_awaited()
+                self.peer.create_pipe.assert_awaited_once()
+                self.assertEqual([m for m, _ in self.calls()], ["open", "fail"])
+
+    async def test_eof_timeout_even_after_expected_byte_count(self):
+        pipe = self.endpoint()
+
+        async def read(size):
+            if pipe.read.await_count == 1:
+                return b"x"
+            await asyncio.Event().wait()
+
+        pipe.read.side_effect = read
+        self.peer.call.side_effect = [{"size": 1}, {}]
+        with patch.object(impl, "READ_TIMEOUT", 0.02):
+            await self.run_task(1)
+        self.assertEqual(pipe.read.await_args_list[-1], call(1))
+        pipe.close.assert_called_once()
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.assertEqual([m for m, _ in self.calls()], ["open", "fail"])
+
+    async def test_shutdown_cancels_open_and_withdraws_unconfirmed_pipe(self):
+        opened = asyncio.Event()
+
+        async def stall(*args, **kwargs):
+            opened.set()
+            await asyncio.Event().wait()
+
+        pipe = self.endpoint()
+        self.peer.call.side_effect = stall
+        await self.module.invoke(2, start(1))
+        await asyncio.wait_for(opened.wait(), 1)
+        with self.assertRaises(ServiceError) as error:
+            await self.module.invoke(3, start(1))
+        self.assertEqual(error.exception.kind, "busy")
+        await self.module.close()
+        self.assertTrue(self.module.job.cancelled())
+        pipe.close.assert_called_once()
+        pipe.read.assert_not_awaited()
+        self.peer.cancel_pipe.assert_awaited_once_with("pipe-1")
+        self.peer.call.assert_awaited_once()
+
+    async def test_rebinding_interrupts_pending_read_and_never_redirects(self):
+        reading = asyncio.Event()
+
+        async def stall(size):
+            reading.set()
+            await asyncio.Event().wait()
+
+        pipe = self.endpoint()
+        pipe.read.side_effect = stall
+        self.peer.call.return_value = {"size": 1}
+        watch = asyncio.create_task(self.module.watch())
+        try:
+            await self.module.invoke(2, start(1))
+            await asyncio.wait_for(reading.wait(), 1)
+            self.peer.select.return_value = "b2"
+            self.peer.changed.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(self.module.job, 1)
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+        pipe.close.assert_called_once()
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.peer.call.assert_awaited_once()
+
+    async def test_invalid_utf8_is_rejected_without_echo(self):
+        data = b"private sample\xff"
+        self.endpoint(data, b"")
+        self.peer.call.side_effect = [{"size": len(data)}, ACK]
+        await self.run_task(len(data))
+        self.assertEqual(
+            self.calls(),
+            [
+                ("open", AUTH | {"pipe_id": "pipe-1"}),
+                (
+                    "reject",
+                    AUTH
+                    | {"reason": "invalid-input", "message": "文本不是有效的 UTF-8。"},
+                ),
+            ],
+        )
 
     async def test_calculation_error_is_not_a_rejection_or_zero_results(self):
-        impl = self.impl
-        impl.process = Mock(side_effect=RuntimeError("private diagnostics"))
-        module = impl.Module()
-        module.binding = "b1"
-        module.request = AsyncMock(return_value={})
-        await module.start("attempt-1", source(0), "b1")
-        (fail,) = module.request.await_args_list
-        self.assertEqual(fail.args[1]["method"], "fail")
+        self.peer.call.return_value = {}
+        with patch.object(
+            impl, "process", side_effect=RuntimeError("private diagnostics")
+        ):
+            await self.run_task(0)
         self.assertEqual(
-            fail.args[1]["arguments"],
-            {"handle": "attempt-1", "reason": "processor-failed"},
+            self.calls(), [("fail", AUTH | {"reason": "processor-failed"})]
         )
+        self.peer.create_pipe.assert_not_awaited()
 
     async def test_emit_waits_for_each_ack_and_never_replays_or_commits_on_error(self):
         rows = [{"content": "一"}, {"content": "二"}]
-        self.impl.process = Mock(return_value=rows)
         for failure in (
             {},
             {"received": 1},
             {"received": False},
-            {"received": True, "extra": 1},
-            self.impl.Interrupted(),
+            ACK | {"extra": 1},
+            RpcError(-32004),
         ):
-            with self.subTest(error=failure):
-                module = self.impl.Module()
-                module.binding = "b1"
-                module.request = AsyncMock(side_effect=[{"received": True}, failure])
-                await module.start("h", source(0), "b1")
-                calls = [c.args[1] for c in module.request.await_args_list]
-                self.assertEqual([c["method"] for c in calls], ["emit", "emit"])
+            with (
+                self.subTest(error=failure),
+                patch.object(impl, "process", return_value=rows),
+            ):
+                self.peer.reset_mock()
+                self.peer.call.side_effect = [ACK, failure]
+                await self.run_task(0)
                 self.assertEqual(
-                    [c["arguments"] for c in calls],
-                    [{"handle": "h", "record": r} for r in rows],
+                    self.calls(), [("emit", AUTH | {"record": r}) for r in rows]
                 )
 
     async def test_record_limit_does_not_publish_a_prefix(self):
-        module = self.impl.Module()
-        module.binding = "b1"
-        module.request = AsyncMock(return_value={})
-        self.impl.process = Mock(return_value=[{"n": 1}] * 4097)
-        await module.start("h", source(0), "b1")
-        (failure,) = module.request.await_args_list
-        self.assertEqual(failure.args[1]["method"], "fail")
-        self.assertEqual(
-            failure.args[1]["arguments"], {"handle": "h", "reason": "invalid-result"}
-        )
+        self.peer.call.return_value = {}
+        with patch.object(impl, "process", return_value=[{"n": 1}] * 4097):
+            await self.run_task(0)
+        self.assertEqual(self.calls(), [("fail", AUTH | {"reason": "invalid-result"})])
 
     async def test_multiple_records_finish_once_with_only_input_receipt(self):
-        module = self.impl.Module()
-        module.binding = "b1"
-        self.impl.process = Mock(return_value=[{"n": 1}, {"n": 2}])
-        module.request = AsyncMock(
-            side_effect=[
-                {"received": True},
-                {"received": True},
-                self.impl.Interrupted(),
-            ]
-        )
-        await module.start("h", source(0), "b1")
-        calls = [c.args[1] for c in module.request.await_args_list]
-        self.assertEqual([c["method"] for c in calls], ["emit", "emit", "complete"])
+        self.peer.call.side_effect = [ACK, ACK, RpcError(-32004)]
+        with patch.object(impl, "process", return_value=[{"n": 1}, {"n": 2}]):
+            await self.run_task(0)
+        self.assertEqual([m for m, _ in self.calls()], ["emit", "emit", "complete"])
         self.assertEqual(
-            calls[-1]["arguments"],
-            {"handle": "h", "size": 0, "sha256": hashlib.sha256(b"").hexdigest()},
+            self.calls()[-1][1],
+            AUTH | {"size": 0, "sha256": hashlib.sha256(b"").hexdigest()},
         )
 
 
@@ -112,19 +294,17 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
         self.assertEqual(
             module["requires"],
-            [{"service": "eupho.task_context", "version": "3.0", "optional": False}],
+            [{"service": "eupho.task_context", "version": "4.0", "optional": False}],
         )
         self.identity = ".".join(
             [doc["package"]["namespace"], doc["package"]["id"], module["id"]]
         )
-        cache = root / "cache"
-        cache.mkdir()
         self.proc = await asyncio.create_subprocess_exec(
             sys.executable,
-            "-ISB",
+            "-IB",
             ROOT / module["command"][1],
             cwd=ROOT,
-            env={"TENON_MODULE_CACHE": str(cache)},
+            env={"TENON_MODULE_CACHE": str(root)},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.PIPE,
@@ -132,12 +312,11 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup)
         self.view = {
             "service": "eupho.task_context",
-            "version": "3.0",
+            "version": "4.0",
             "revision": 1,
             "bindings": [
-                {"id": "wrong", "provider": "other.app.main", "version": "3.0"},
-                {"id": "old", "provider": "eupho.core.main", "version": "2.0"},
-                {"id": "b1", "provider": "eupho.core.main", "version": "3.0"},
+                {"id": "wrong", "provider": "other.app.main", "version": "4.0"},
+                {"id": "b1", "provider": "eupho.core.main", "version": "4.0"},
             ],
         }
         self.send(
@@ -156,14 +335,6 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         ready = await self.read()
         self.assertEqual((ready["method"], ready["id"]), ("tenon.ready", 1))
         self.send(id=1, result={})
-        self.args = {
-            "service": "eupho.processor",
-            "version": "2.0",
-            "method": "start",
-            "arguments": {"handle": "attempt-1", "input": source(1)},
-            "caller": {"module": "eupho.core.main", "instance": "core-1"},
-            "timeout_ms": 7000,
-        }
 
     def send(self, **message):
         self.proc.stdin.write(
@@ -193,59 +364,22 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.read(), {"jsonrpc": "2.0", "id": 100, "result": {}})
         self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
 
-    async def call(self, method):
+    async def first_call(self, size, method, **metadata):
+        params = start(size)
+        params["arguments"]["input"].update(metadata)
+        self.send(id=2, method="tenon.invoke", params=params)
+        self.assertEqual(
+            await self.read(), {"jsonrpc": "2.0", "id": 2, "result": {"accepted": True}}
+        )
         frame = await self.read()
         self.assertEqual(frame["method"], "tenon.call")
         params = frame["params"]
         self.assertEqual((params["method"], params["binding"]), (method, "b1"))
         self.assertNotIn("parent_id", params)
-        self.assertEqual(params["arguments"]["handle"], "attempt-1")
-        return frame["id"], params
-
-    async def start(self, size, **metadata):
-        self.send(
-            id=2,
-            method="tenon.invoke",
-            params=self.args
-            | {"arguments": {"handle": "attempt-1", "input": source(size) | metadata}},
-        )
-        ack = await self.read()
-        self.assertEqual((ack["id"], ack["result"]), (2, {"accepted": True}))
-
-    async def deliver(self, data, terminal="complete"):
-        await self.start(len(data))
-        key, params = await self.call("open")
-        self.assertEqual(params["arguments"], {"handle": "attempt-1"})
-        endpoint = "eupho-task-" + secrets.token_hex(16)
-        token = secrets.token_bytes(32)
-
-        async def serve(reader, writer):
-            try:
-                if await reader.readexactly(32) == token:
-                    writer.write(data)
-                    await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-        async with await asyncio.start_unix_server(serve, "\0" + endpoint):
-            self.send(
-                id=key,
-                result={"endpoint": endpoint, "size": len(data), "key": token.hex()},
-            )
-            if terminal == "complete":
-                emitted, request = await self.call("emit")
-                self.assertEqual(set(request["arguments"]), {"handle", "record"})
-                self.send(id=emitted, result={"received": True})
-            reply, body = await self.call(terminal)
-            self.send(id=reply, result={"received": True})
-            if terminal == "complete":
-                self.assertEqual(set(body["arguments"]), {"handle", "size", "sha256"})
-                return request["arguments"]["record"], body["arguments"]
-            return body["arguments"]
+        return frame["id"], params["arguments"]
 
     async def test_describe_is_strict_and_needs_no_ticket(self):
-        describe = self.args | {"method": "describe", "arguments": {}}
+        describe = start(1) | {"method": "describe", "arguments": {}}
         self.send(id=2, method="tenon.invoke", params=describe)
         self.assertEqual(
             (await self.read())["result"],
@@ -272,77 +406,41 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
             3,
         ):
             self.send(id=key, method="tenon.invoke", params=describe | invalid)
-            self.assertEqual((await self.read())["error"]["code"], -32602)
-        await self.stop()
-
-    async def test_unicode_count_and_single_source(self):
-        data = "你好，Eupho".encode()
-        row, result = await self.deliver(data)
-        self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(result["size"], 14)
-        self.assertEqual(
-            row,
-            {
-                "started_at": source(0)["started_at"],
-                "ended_at": None,
-                "type": "character_count",
-                "evidence": "computed",
-                "content": "字符数：8",
-            },
-        )
+            self.assertEqual(
+                (await self.read())["error"]["data"]["type"], "invalid-request"
+            )
         await self.stop()
 
     async def test_empty_success_has_receipt_and_no_stream(self):
-        await self.start(0)
-        reply, body = await self.call("complete")
+        reply, args = await self.first_call(0, "complete")
         self.assertEqual(
-            body["arguments"],
-            {
-                "handle": "attempt-1",
-                "size": 0,
-                "sha256": hashlib.sha256(b"").hexdigest(),
-            },
+            args, AUTH | {"size": 0, "sha256": hashlib.sha256(b"").hexdigest()}
         )
-        self.send(id=reply, result={"received": True})
+        self.send(id=reply, result=ACK)
         await self.stop()
 
-    async def test_invalid_utf8_is_rejected_without_echo(self):
-        self.assertEqual(
-            await self.deliver(b"private sample\xff", "reject"),
-            {
-                "handle": "attempt-1",
-                "reason": "invalid-input",
-                "message": "文本不是有效的 UTF-8。",
-            },
-        )
+    async def test_missing_pipe_never_falls_back(self):
+        reply, args = await self.first_call(1, "fail")
+        self.assertEqual(args, AUTH | {"reason": "interrupted"})
+        self.send(id=reply, result={})
         await self.stop()
 
     async def test_oversize_rejected_before_read(self):
-        await self.start(131073)
-        reply, body = await self.call("reject")
+        reply, args = await self.first_call(131073, "reject")
         self.assertEqual(
-            body["arguments"],
-            {
-                "handle": "attempt-1",
-                "reason": "input-too-large",
-                "message": "文本超过 128 KiB 上限。",
-            },
+            args,
+            AUTH | {"reason": "input-too-large", "message": "文本超过 128 KiB 上限。"},
         )
-        self.send(id=reply, result={})
+        self.send(id=reply, result=ACK)
         await self.stop()
 
     async def test_unsupported_metadata_rejected_before_read(self):
-        await self.start(10, format="other.note.v1")
-        reply, body = await self.call("reject")
+        reply, args = await self.first_call(10, "reject", format="other.note.v1")
         self.assertEqual(
-            body["arguments"],
-            {
-                "handle": "attempt-1",
-                "reason": "invalid-input",
-                "message": "仅支持无格式的纯文本笔记。",
-            },
+            args,
+            AUTH | {"reason": "invalid-input", "message": "仅支持无格式的纯文本笔记。"},
         )
-        self.send(id=reply, result={})
+        self.send(id=reply, result=ACK)
         await self.stop()
 
     async def test_reject_forged_target_and_extra_source(self):
@@ -363,32 +461,23 @@ class WireTest(unittest.IsolatedAsyncioTestCase):
             ),
             2,
         ):
-            self.send(id=key, method="tenon.invoke", params=self.args | change)
+            self.send(id=key, method="tenon.invoke", params=start(1) | change)
             reply = await self.read()
             self.assertEqual(reply["id"], key)
-            self.assertEqual(reply["error"]["code"], -32602)
+            self.assertEqual(reply["error"]["data"]["type"], "invalid-request")
         await self.stop()
 
-    async def test_rebinding_never_redirects_accepted_call(self):
-        await self.start(1)
-        key, _ = await self.call("open")
+    async def test_old_core_and_stale_snapshot_never_used(self):
+        old = {"id": "old", "provider": "eupho.core.main", "version": "3.0"}
         self.send(
             method="tenon.services_changed",
-            params=self.view | {"revision": 2, "bindings": []},
+            params=self.view | {"revision": 2, "bindings": [old]},
         )
         self.send(method="tenon.services_changed", params=self.view)
-        self.send(id=key, result={})
-        self.send(id=3, method="tenon.invoke", params=self.args)
-        self.assertEqual((await self.read())["error"]["code"], -32008)
+        self.send(id=3, method="tenon.invoke", params=start(1))
+        self.assertEqual((await self.read())["error"]["data"]["type"], "unavailable")
         await self.stop()
 
     async def test_shutdown_with_pending_call(self):
-        await self.start(1)
-        key, _ = await self.call("open")
-        self.send(id=3, method="tenon.shutdown", params={})
-        cancel = await self.read()
-        self.assertEqual(
-            (cancel["method"], cancel["params"]), ("tenon.cancel", {"id": key})
-        )
-        self.assertEqual((await self.read())["id"], 3)
-        self.assertEqual(await asyncio.wait_for(self.proc.wait(), 3), 0)
+        await self.first_call(0, "complete")
+        await self.stop()

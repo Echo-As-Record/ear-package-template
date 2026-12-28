@@ -2,62 +2,37 @@ manifest_version = 1
 
 [package]
 namespace = "example"
-id = "samples"
-version = "0.3.0"
-# 根 package.toml 自动交付。两个目录递归交付全部文件，包括隐藏文件。
+id = "blank"
+version = "0.1.0"
+# 根 package.toml 自动交付。只列出运行所需文件，不递归打包工作目录。
 files = [
     "launch",
-    "modules/",
-    "vendor/",
+    "main.py",
+    "web/boot.js",
+    "web/index.html",
     "pyproject.toml",
     "uv.lock",
     ".python-version",
     "LICENSE",
+    "vendor/README.md",
+    "vendor/LICENSE-APACHE",
+    "vendor/LICENSE-MIT",
+    "vendor/uv-x86_64-unknown-linux-musl.tar.gz",
+    "vendor/x86_64.archive.sha256",
+    "vendor/x86_64.binary.sha256",
+    "vendor/uv-aarch64-unknown-linux-musl.tar.gz",
+    "vendor/aarch64.archive.sha256",
+    "vendor/aarch64.binary.sha256",
 ]
 
 [[modules]]
-id = "text_count"
-name = "文本字符统计"
-version = "0.4.0"
-protocol = "1.0"
-pipe = true
-command = ["./launch", "modules/text_count/main.py"]
-startup_timeout_ms = 300000
-
-# 改包名时保留两个标准服务名。输入、输出和格式由 describe 返回。
-[modules.provides]
-"eupho.processor" = ["2.0"]
-
-[[modules.requires]]
-service = "eupho.task_context"
-version = "4.0"
-optional = false
-
-[[modules]]
-id = "daylist"
-name = "随手清单"
-description = "按日期写下几件事，调整顺序，在另一台设备继续编辑。"
-version = "0.2.0"
-protocol = "1.0"
-command = ["./launch", "modules/daylist/main.py"]
-startup_timeout_ms = 300000
-
-[modules.provides]
-"eupho.app" = ["2.0"]
-
-[[modules]]
-id = "record_count"
-name = "每日记录统计"
-description = "按记录开始时间（UTC）统计当天条数，可按类型列出。"
+id = "main"
+name = "空白应用"
 version = "0.1.0"
 protocol = "1.0"
-command = ["./launch", "modules/record_count/main.py"]
+pipe = true
+command = ["./launch"]
 startup_timeout_ms = 300000
 
 [modules.provides]
-"eupho.app" = ["2.0"]
-
-[[modules.requires]]
-service = "eupho.context"
-version = "3.0"
-optional = false
+"eupho.app" = ["3.0"]

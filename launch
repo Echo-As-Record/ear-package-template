@@ -6,27 +6,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin
 cache=${TENON_MODULE_CACHE:?TENON_MODULE_CACHE must point to a private module cache}
 case "$cache" in /*) ;; *) exit 2 ;; esac
 [ -d "$cache" ] && [ ! -L "$cache" ] || exit 2
-prewarm=no
-if [ "${1-}" = --prewarm ]; then
-    prewarm=yes
-    shift
-    # 保留原有无参数预热；显式传入 App 入口时不准备处理器 SDK。
-    [ "$#" != 0 ] || set -- modules/text_count/main.py
-fi
-[ "$#" = 1 ] || exit 2
-entry=$1
-case "$entry" in
-    modules/*/main.py)
-        module=${entry#modules/}
-        case "${module%/main.py}" in ''|*[!a-z0-9_]*) exit 2 ;; esac ;;
-    *) exit 2 ;;
-esac
-set -- sync --locked --no-dev --no-install-project --python 3.14.8
-flags=-ISB
-if [ "$entry" = modules/text_count/main.py ]; then
-    set -- "$@" --group processor
-    flags=-IB
-fi
+case "$#:${1-}" in 0:|1:--prewarm) ;; *) exit 2 ;; esac
 export HOME="$cache/home" UV_PROJECT_ENVIRONMENT="$cache/venv" UV_CACHE_DIR="$cache/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$cache/python" UV_NO_PROGRESS=1 GIT_TERMINAL_PROMPT=0
 # 保留父进程的交付通道到 exec；任何外部准备命令都不能继承它。
@@ -53,7 +33,8 @@ export UV_PYTHON_INSTALL_DIR="$cache/python" UV_NO_PROGRESS=1 GIT_TERMINAL_PROMP
         mv -fT -- "$tmp" "$uv"
         trap - EXIT
     fi
+    set -- sync --locked --no-dev --no-install-project --python 3.14.8
     "$uv" "$@" --offline 2>/dev/null || "$uv" "$@"
 ) </dev/null >&2
-[ "$prewarm" = no ] || exit 0
-exec "$UV_PROJECT_ENVIRONMENT/bin/python" "$flags" "$entry"
+[ "$#" = 0 ] || exit 0
+exec "$UV_PROJECT_ENVIRONMENT/bin/python" -IB main.py

@@ -1,0 +1,1 @@
+window.eupho.ready();

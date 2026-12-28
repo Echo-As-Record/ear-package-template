@@ -1,11 +1,8 @@
 [project]
 name = "eupho-package-template"
-version = "0.3.0"
+version = "0.1.0"
 requires-python = "==3.14.8"
-dependencies = []
-
-[dependency-groups]
-processor = ["tenon-module-sdk==0.1.0.dev0"]
+dependencies = ["tenon-module-sdk==0.1.0.dev0"]
 
 [tool.uv.sources]
 tenon-module-sdk = { git = "https://github.com/eupho-project/tenon-host.git", rev = "96370915c357f82a95ceff36e7044dec2296bc99", subdirectory = "sdk/python" }

@@ -42,10 +42,12 @@ jobs:
           "$RUNNER_TEMP/test-env/bin/python" -IB -W error -m unittest discover -s tests -v
           test ! -e .venv
 
-  # 不在 push / PR 执行跨仓代码；仅从受信分支手动指定经过审阅的 Core 提交。
+  # 官方 main 推送使用配套固定 Core；PR 不执行外仓。手动联调限受信分支。
   live:
     needs: offline
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    if: >-
+      (github.event_name == 'push' && github.repository == 'eupho-project/eupho-package-template' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -58,7 +60,7 @@ jobs:
           enable-cache: false
       - name: Build pinned host and prepare reviewed Core source and test Python
         env:
-          CORE_SHA: ${{ inputs.core_sha }}
+          CORE_SHA: ${{ inputs.core_sha || 'c8491b8da8374ab55ebd96b7c62a3a9d4b1326c9' }}
         run: |
           set -euo pipefail
           [[ "$CORE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2

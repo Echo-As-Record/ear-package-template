@@ -60,6 +60,6 @@ python3 -ISB tests/live.py --eupho "${EUPHO:?}" --tenon "${TENON:?}"
 
 脚本拒绝旧版 Core，在临时根按指纹安装两包，核对实际交付文件，在回环端口核对实例标记和 `dev0-3`，使用临时管理员开放注册后移除引导凭据。合成账号必须发现唯一的空应用，验证启用前拒绝、无数据权限启用、ZIP 响应头和完整摘要、未导出方法 `404 method-not-exported`、撤销后拒绝、退出无应用私有数据。临时实例随测试清理；页面加载与 Bridge 就绪须另在客户端验收。
 
-[CI](.github/workflows/check.yml) 的 push / PR 只跑自检。真实联调仅在 `main` 或 `dev` 手动触发，必须提供已审阅的 `core_sha`（40 位小写十六进制），不跟随 Server 分支或其他 PR。跳过联调不是联调通过。
+[CI](.github/workflows/check.yml) 的普通 PR、`dev` 推送只跑自检。官方仓库 `main` 推送还会用[配套 Core](https://github.com/eupho-project/eupho-server/commit/c8491b8da8374ab55ebd96b7c62a3a9d4b1326c9)自动联调；在 `main` 或 `dev` 手动运行时需提供已审阅的 `core_sha`（40 位小写十六进制）。不跟随 Server 分支或其他 PR。跳过联调不是联调通过。
 
 采用 [Apache License 2.0](LICENSE)。再分发时保留相关声明、提供许可证副本并注明修改。
